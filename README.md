@@ -9,63 +9,57 @@
 > **🌐 Full website here** [download.daduncs.cloud](https://download.daduncs.cloud)
 
 ---
+## Overview
 
-## System b2.4 for Minecraft 1.21.11
-
-System is an open-source Fabric client for Crystal PvP. Press **Right Shift** in game to open the menu, configure modules and edit your HUD.
-
-| Component | Version |
-| --- | --- |
-| Minecraft | 1.21.11 |
-| Java | 21 |
-| Fabric Loader | 0.18.3 |
-| Fabric API | 0.140.2+1.21.11 |
-
-## Installation
-
-1. Set up a [Fabric](https://fabricmc.net/use/installer/) instance for Minecraft 1.21.11 and install [Fabric API](https://modrinth.com/mod/fabric-api) for that version.
-2. Download [system-mc1.21.11-b2.4.jar](https://github.com/daduncs/system/releases) and place it in the instance’s `mods` folder. Remove older System JARs from that instance first.
-3. Launch the Fabric profile. Use separate instances for different Minecraft versions.
+System is a free and open-source mixin-based injection hacked client using the Fabric API for Minecraft. Dedicated for CrystalPvp 
 
 Fabric lists System Client as **Totem Tweaks b2.4**. It shares the ID `totemtweaks` with [Pathdos’s separate mod](https://modrinth.com/mod/cpvp). The two cannot be installed together.
 
-## Using the SAO menu
+## Issues
 
-1. In a world, press **Right Shift**. Under **Client**, open the **System** settings, set **Ui** to **SAO** and reopen the menu.
-2. Click a category and then a module name to see its settings. The separate **On / Off** button switches the module. Press **Ctrl+F** to find a module across categories.
-3. Use the mouse wheel over the list you want to scroll. Use **Back**, right-click or **Esc** to go up one level. **Close** returns to the game.
+If you notice any bugs or want to make a meaningful suggestion, you can let us know by opening an issue [here](https://github.com/daduncs/system/issues), or join our discord server and ping me.
 
-Choose **Client → System → Menu style** to switch back. Existing profiles keep their saved style until you choose a new one.
+## License
 
-## Building from source
+This project is subject to the [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.en.html). This does only apply for source code located directly in this clean repository. During the development and compilation process, additional source code may be used to which we have obtained no rights. Such code is not covered by the GPL license.
 
-Set `JAVA_HOME` to JDK 21. From the project root, run the included Gradle wrapper.
+For those who are unfamiliar with the license, here is a summary of its main points. This is by no means legal advice nor legally binding.
 
-| Platform | Command |
-| --- | --- |
-| Windows PowerShell | `.\gradlew.bat build` |
-| macOS or Linux | `sh gradlew build` |
+**Actions that you are allowed to do:**
 
-The build copies the release JAR to `out/system-mc1.21.11-b2.4.jar`. The bundled ONNX native libraries support Windows x64.
+- Use
+- Share
+- Modify
 
-## Local data and network access
+**If you do decide to use ANY code from the source:**
 
-Profiles are stored in `systemconfigv2/` inside the game directory. Keep this folder private when sharing a build.
+- **You must disclose the source code of your modified work and the source code you took from this project. This means you are not allowed to use code from this project (even partially) in a closed-source (or even obfuscated) application.**
+- **Your modified application must also be licensed under the GPL.**
 
-System checks GitHub for releases and can read the local Discord profile and fetch its avatar. The Windows media integration uses PowerShell. Artwork and lyrics lookups can send artist and track names to Deezer, Apple and LRCLIB.
+## Developing System
 
-AutoPearlPull uses UDP broadcasts. Puller mode accepts unauthenticated requests on the configured port. Only enable it on a trusted network.
+System uses Gradle to build the client. Install the latest version of Gradle onto your computer and install IntelliJ IDEA Ultimate, or use the free community edition.
 
-## Issues and contributions
+1. Clone the repository using `git clone --recurse-submodules https://github.com/daduncs/system`.
+2. CD into the local repository with the command `cd System`.
+3. Run `./gradlew genSources`.
+4. Open the folder in IntelliJ — feel free to recode the client.
+5. To build, simply run `./gradlew build` or create a run configuration for Gradle with the build command.
+6. Enjoy System! :D 
 
-[Report a bug](https://github.com/daduncs/system/issues) with your Minecraft version, Fabric Loader version and steps to reproduce it. Remove personal information from logs before posting. For feature ideas and contributions, join [Discord](https://discord.gg/kP8Mj4BPXv).
+## Addition info
 
-Thanks to [yog1s](https://github.com/yog1x) for helping develop System.
+This is a Crystal Pvp foccused client. Modules for other gamemodes are not thoroughly tested.
+## Contributing
 
-## License and credits
+We appreciate contributions. So if you want to support us, feel free to make changes to System's source code and submit a request on our discord server.
 
-System Client source code is available under the [GNU General Public License v3 or later](LICENSE). Third-party components and assets retain their own licenses. The [Totem Tweaks icon](https://github.com/eleqz/Totem-Tweaks/blob/main/src/main/resources/assets/totemtweaks/icon.png) is credited to Pathdos.
+## Contributors
 
-## Gameplay and trailer
+Special thanks to the contributors who have helped in development:
+- [yog1s](https://github.com/yog1x) - Helped a lot in development
 
-[Gameplay](https://youtu.be/GkOxqo72qeg) · [Trailer](https://www.youtube.com/watch?v=Wdv_b5RYLt8)
+## Gameplay & Trailer
+
+https://youtu.be/GkOxqo72qeg
+https://www.youtube.com/watch?v=Wdv_b5RYLt8
