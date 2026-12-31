@@ -26,7 +26,7 @@ import org.lwjgl.glfw.GLFW;
 import static dlindustries.uk.daduncs.System.mc;
 
 public final class KeyUtils {
-	private static final java.util.Set<Integer> pressedScanCodes = new java.util.HashSet<>();
+	private static final java.util.Set<Integer> pressedScanCodes = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
 	public static void onScanCode(int code, int action) {
 		if (action == GLFW.GLFW_PRESS) pressedScanCodes.add(code);
@@ -227,7 +227,8 @@ public final class KeyUtils {
 	}
 
 	public static boolean isKeyPressed(int keyCode) {
-		if (keyCode < 0 || mc == null || mc.getWindow() == null || !mc.isWindowFocused()) return false;
+		if (keyCode < 0 || mc == null || mc.getWindow() == null
+				|| !dlindustries.uk.daduncs.managers.AntibanbyDaduncs.isWindowReady(mc)) return false;
 
 		if (keyCode <= GLFW.GLFW_MOUSE_BUTTON_LAST) {
 			return GLFW.glfwGetMouseButton(mc.getWindow().getHandle(), keyCode) == GLFW.GLFW_PRESS;

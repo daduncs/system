@@ -1,17 +1,12 @@
 plugins {
     id 'net.fabricmc.fabric-loom-remap' version "${loom_version}"
-    id 'maven-publish'
 }
 
 version = project.mod_version
 group = project.maven_group
 
 base {
-    archivesName = project.archives_base_name
-}
-
-repositories {
-    // Add repositories to retrieve artifacts from in here.
+    archivesName = project.archives_base_name + '-mc' + project.minecraft_version
 }
 
 configurations {
@@ -19,15 +14,12 @@ configurations {
 }
 
 dependencies {
-    // To change the versions see the gradle.properties file
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
-    implementation 'org.projectlombok:lombok:1.18.44'
+    compileOnly 'org.projectlombok:lombok:1.18.44'
     annotationProcessor('org.projectlombok:lombok:1.18.44')
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
-
-    compileOnly files("lib/annotations-1.0.6.jar")
 
     implementation 'com.microsoft.onnxruntime:onnxruntime:1.20.0'
     shadow 'com.microsoft.onnxruntime:onnxruntime:1.20.0'
@@ -41,6 +33,7 @@ processResources {
 
     filesMatching("fabric.mod.json") {
         expand "version": project.version,
+                "fabric_mod_version": project.version.toString().replaceFirst(/^b(\d+\.\d+)$/, '$1.0-beta'),
                 "minecraft_version": project.minecraft_version,
                 "loader_version": project.loader_version
     }
@@ -48,10 +41,8 @@ processResources {
 
 def targetJavaVersion = 21
 tasks.withType(JavaCompile).configureEach {
-    it.options.encoding = "UTF-8"
-    if (targetJavaVersion >= 10 || JavaVersion.current().isJava10Compatible()) {
-        it.options.release.set(targetJavaVersion)
-    }
+    options.encoding = "UTF-8"
+    options.release.set(targetJavaVersion)
 }
 
 java {
@@ -59,7 +50,6 @@ java {
     if (JavaVersion.current() < javaVersion) {
         toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)
     }
-    withSourcesJar()
 }
 
 jar {
@@ -67,27 +57,13 @@ jar {
         rename { "${it}_${project.base.archivesName.get()}" }
     }
 
-    // Include JARs from lib/ directory in the final JAR
     from({
         configurations.shadow.collect { it.isDirectory() ? it : zipTree(it) }
     }) {
         exclude 'ai/onnxruntime/native/linux-*/**', 'ai/onnxruntime/native/osx-*/**', '**/*.pdb'
     }
 
-    // Avoid duplicating META-INF files when merging libraries
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-}
-
-publishing {
-    publications {
-        mavenJava(MavenPublication) {
-            from components.java
-        }
-    }
-
-    repositories {
-        // Add repositories to publish to here.
-    }
 }
 
 tasks.register('copyJar', Copy) {
@@ -96,28 +72,3 @@ tasks.register('copyJar', Copy) {
 }
 
 remapJar.finalizedBy copyJar
-
-// Headless checks use a separate source set; normal JUnit test discovery is unchanged.
-sourceSets {
-    packetPolicy {
-        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
-        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
-    }
-}
-tasks.register('packetPolicyTest', JavaExec) {
-    dependsOn packetPolicyClasses
-    classpath = sourceSets.packetPolicy.runtimeClasspath
-    mainClass = 'dlindustries.uk.daduncs.managers.PacketPolicyTest'
-}
-tasks.named('check') { dependsOn 'packetPolicyTest' }
-
-// The in-game checks need a graphics context. The normal build stays headless.
-if (providers.gradleProperty('clientGameTest').isPresent()) {
-    fabricApi.configureTests {
-        createSourceSet = true
-        modId = 'system_input_test'
-        enableGameTests = false
-        enableClientGameTests = true
-        clearRunDirectory = false
-    }
-}

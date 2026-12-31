@@ -21,10 +21,12 @@
 package dlindustries.uk.daduncs.module.modules.misc;
 
 import dlindustries.uk.daduncs.event.events.AttackListener;
+import dlindustries.uk.daduncs.event.events.BlockBreakingListener;
 import dlindustries.uk.daduncs.event.events.ItemUseListener;
 import dlindustries.uk.daduncs.event.events.PacketSendListener;
 import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
+import dlindustries.uk.daduncs.managers.InputContext;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.modules.client.ClickGUI;
@@ -35,7 +37,21 @@ import dlindustries.uk.daduncs.utils.EncryptedString;
 import dlindustries.uk.daduncs.utils.InventoryUtils;
 import dlindustries.uk.daduncs.utils.KeyUtils;
 import dlindustries.uk.daduncs.utils.TimerUtils;
+import dlindustries.uk.daduncs.utils.WorldUtils;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.EntityHitResult;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.ButtonBlock;
+import net.minecraft.block.DoorBlock;
+import net.minecraft.block.FenceGateBlock;
+import net.minecraft.block.TrapdoorBlock;
+import net.minecraft.registry.Registries;
+import dlindustries.uk.daduncs.utils.rotation.SilentRot;
 
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.EnchantmentEffectComponentTypes;
+import net.minecraft.enchantment.EnchantmentHelper;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
@@ -47,9 +63,8 @@ import net.minecraft.network.packet.c2s.play.PlayerInteractBlockC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractEntityC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractItemC2SPacket;
 import net.minecraft.util.Hand;
-import org.lwjgl.glfw.GLFW;
 
-public final class ElytraSwap extends Module implements TickListener, AttackListener, ItemUseListener, PacketSendListener {
+public final class ElytraSwap extends Module implements TickListener, AttackListener, BlockBreakingListener, ItemUseListener, PacketSendListener {
 
     public enum TriggerMode {
         ATTACK("Attack"),
@@ -120,14 +135,16 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
     private final TimerUtils delayTimer = new TimerUtils();
     private long currentStepDelayMs = 0;
     private int targetRestoreSlot = -1;
-    private boolean isElytraEquipped = false;
+    private boolean attackSwap;
     private long groundTime = 0;
     private int previousSlot = -1;
+    private int equipSlot = -1;
     private boolean wasSpearOnAttack = false;
     private final TimerUtils swapDebounceTimer = new TimerUtils();
     private boolean keyWasDown = false;
     private boolean actionSentThisTick = false;
     private boolean usingChestplate = false;
+    private HitResult consumedTarget;
 
     public ElytraSwap() {
         super(
@@ -142,21 +159,34 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
     @Override
     public void onEnable() {
         eventManager.add(TickListener.class, this);
-        eventManager.add(AttackListener.class, this);
+
+        eventManager.add(AttackListener.class, this, 2);
+        eventManager.add(BlockBreakingListener.class, this);
         eventManager.add(ItemUseListener.class, this);
         eventManager.add(PacketSendListener.class, this);
+        usingChestplate = false;
         resetState();
         super.onEnable();
     }
 
     @Override
     public void onDisable() {
+        consumedTarget = null;
         eventManager.remove(TickListener.class, this);
         eventManager.remove(AttackListener.class, this);
+        eventManager.remove(BlockBreakingListener.class, this);
         eventManager.remove(ItemUseListener.class, this);
         eventManager.remove(PacketSendListener.class, this);
+        usingChestplate = false;
         resetState();
         super.onDisable();
+    }
+
+    @Override
+    public void onPlayerChanged() {
+        consumedTarget = null;
+        usingChestplate = false;
+        resetState();
     }
 
     @Override
@@ -181,7 +211,7 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
     private long randomDelay() {
         long baseMs = switchDelay.getValueLong() * 50L;
         if (ClickGUI.randomisedTiming.getValue()) {
-            long variance = (long) ClickGUI.VARIANCE;
+            long variance = ClickGUI.variance.getValueLong();
             long offset = (long) (Math.random() * variance);
             baseMs += offset;
         }
@@ -190,26 +220,54 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
 
     @Override
     public void onTick() {
-        if (mc.currentScreen != null || mc.player == null || mc.world == null) return;
+        if (mc.player == null || mc.world == null) {
+            usingChestplate = false;
+            resetState();
+            return;
+        }
+        if (!mc.player.isAlive() || mc.player.isSpectator() || mc.player.isRiding()
+                || mc.getOverlay() != null || !mc.isWindowFocused()) {
+            resetState();
+            return;
+        }
+        if (mc.currentScreen != null) {
+            if (equipState != EquipState.IDLE) {
+                resetState();
+            } else {
+                groundTime = 0;
+            }
+            // Closing a screen while holding the activation key isn't a new press.
+            keyWasDown = triggerMode.isMode(TriggerMode.KEYPRESS) && KeyUtils.isKeyPressed(activateKey.getKey());
+            return;
+        }
 
         ItemStack chestItem = mc.player.getEquippedStack(EquipmentSlot.CHEST);
-        isElytraEquipped = chestItem.isOf(Items.ELYTRA);
+        boolean isElytraEquipped = chestItem.isOf(Items.ELYTRA);
+        if (consumedTarget != null && (!isElytraEquipped || !sameTarget(mc.crosshairTarget))) consumedTarget = null;
 
         if (equipState != EquipState.IDLE) {
+            // Number keys are applied after this tick listener but before Use.
+            int queued = InputContext.queuedHotbarSlot();
+            if (mc.player.getInventory().getSelectedSlot() != equipSlot || (queued >= 0 && queued != equipSlot)
+                    || (equipState != EquipState.RESTORING && isElytraEquipped && cannotRemoveChestItem(chestItem))) {
+                cancelBlockedEquip();
+                return;
+            }
             if (delayTimer.hasReached(currentStepDelayMs)) {
-                processEquipState();
+                processEquipState(queued);
             }
             return;
         }
 
-        if (mc.player.isOnGround() && !mc.player.isGliding() && isElytraEquipped) {
+        if (mc.player.isOnGround() && !mc.player.isGliding() && !SilentRot.on() && isElytraEquipped) {
             if (groundTime == 0) {
                 groundTime = System.currentTimeMillis();
             } else if (System.currentTimeMillis() - groundTime >= 1000) {
-                if (findChestplateSlot() != -1) {
+                // Leave the timer ready while Use would operate the target.
+                if (!targetBlocksEquip()) {
                     startEquipProcess(false);
+                    groundTime = 0;
                 }
-                groundTime = 0;
             }
         } else {
             groundTime = 0;
@@ -218,7 +276,7 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
         if (triggerMode.isMode(TriggerMode.KEYPRESS)) {
             boolean keyDown = KeyUtils.isKeyPressed(activateKey.getKey());
             if (keyDown && !keyWasDown) {
-                if (isElytraEquipped && (mc.player.isGliding() || !mc.player.isOnGround())) {
+                if (!SilentRot.on() && isElytraEquipped && (mc.player.isGliding() || !mc.player.isOnGround())) {
                     startEquipProcess(false);
                 }
             }
@@ -226,21 +284,26 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
         }
     }
 
+    public void onQueuedUse() {
+        if (equipState == EquipState.USE_CHESTPLATE && mc.player != null && mc.world != null && targetBlocksEquip())
+            cancelBlockedEquip();
+    }
+
     @Override
     public void onItemUse(ItemUseEvent event) {
-        // Only our synchronous vanilla use attempt may pass the swap input lock.
-        // Other modules' listeners and vanilla interaction checks still run.
+
         if (usingChestplate) return;
-        if (equipState != EquipState.IDLE) {
+        if (equipState == EquipState.USE_CHESTPLATE) {
             event.cancel();
             return;
         }
 
-
         if (mc.player != null) {
             ItemStack main = mc.player.getMainHandStack();
             if (isChestplate(main)) {
-                if (!swapDebounceTimer.hasReached(150)) {
+                // The previous click may have used a block without equipping
+                // the elytra. Only an active swap owns the next chestplate click.
+                if (isSwapping() && !swapDebounceTimer.hasReached(150)) {
                     event.cancel();
                 }
             } else if (main.isOf(Items.ELYTRA)) {
@@ -255,48 +318,98 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
 
     @Override
     public void onAttack(AttackEvent event) {
+        if (event.isCancelled()) return;
         if (!triggerMode.isMode(TriggerMode.ATTACK)) return;
-        if (mc.currentScreen != null || mc.player == null) return;
-        if (equipState != EquipState.IDLE) return;
-        if (!swapDebounceTimer.hasReached(150)) return;
-        if (findChestplateSlot() == -1) return;
-
-        if (isElytraEquipped && (mc.player.isGliding() || !mc.player.isOnGround())) {
-            startEquipProcess(true);
+        if (mc.currentScreen != null || mc.player == null || mc.getOverlay() != null || !mc.isWindowFocused()) return;
+        if (!mc.player.isAlive() || mc.player.isSpectator() || mc.player.isRiding() || SilentRot.on()) return;
+        if (event.manual && attackSwap && (equipState == EquipState.EQUIPPING || equipState == EquipState.USE_CHESTPLATE)
+                && targetBlocksEquip()) {
+            cancelBlockedEquip();
+            return;
+        }
+        if (attackSwap || ((mc.player.isGliding() || !mc.player.isOnGround()) && startEquipProcess(true))) {
+            event.cancel();
         }
     }
 
-    private void startEquipProcess(boolean fromAttack) {
-        if (equipState == EquipState.IDLE) {
-            if (!swapDebounceTimer.hasReached(150)) return;
-            if (isChestplateEquipped() || !isElytraEquipped) {
-                resetState();
-                return;
-            }
+    @Override
+    public void onBlockBreaking(BlockBreakingEvent event) {
 
-            int chestSlot = findChestplateSlot();
-            if (chestSlot == -1) {
-                resetState();
-                return;
-            }
-
-            previousSlot = mc.player.getInventory().getSelectedSlot();
-            wasSpearOnAttack = isSpear(mc.player.getMainHandStack());
-            equipState = EquipState.EQUIPPING;
-            currentStepDelayMs = Math.max(50L, randomDelay());
-            delayTimer.reset();
-        }
+        if (attackSwap) event.cancel();
     }
 
-    private void processEquipState() {
-        if (mc.currentScreen != null || mc.player == null) {
+    private boolean cannotRemoveChestItem(ItemStack equipped) {
+        return !mc.player.isCreative() && EnchantmentHelper.hasAnyEnchantmentsWith(
+                equipped, EnchantmentEffectComponentTypes.PREVENT_ARMOR_CHANGE);
+    }
+
+    private boolean startEquipProcess(boolean fromAttack) {
+        if (isSwapping() || mc.player == null || mc.player.isRiding() || SilentRot.on()) return false;
+        if (!fromAttack && !swapDebounceTimer.hasReached(150)) return false;
+        ItemStack chestItem = mc.player.getEquippedStack(EquipmentSlot.CHEST);
+        if (!chestItem.isOf(Items.ELYTRA) || cannotRemoveChestItem(chestItem) || findChestplateSlot() == -1) return false;
+
+        // Don't consume an attack that cannot start an equipment swap.
+        if (fromAttack && targetBlocksEquip()) return false;
+        previousSlot = mc.player.getInventory().getSelectedSlot();
+        equipSlot = previousSlot;
+        wasSpearOnAttack = isSpear(mc.player.getMainHandStack());
+        attackSwap = fromAttack;
+        equipState = EquipState.EQUIPPING;
+        currentStepDelayMs = Math.max(50L, randomDelay());
+        delayTimer.reset();
+        return true;
+    }
+
+    private boolean sameTarget(HitResult hit) {
+        if (consumedTarget instanceof EntityHitResult previous)
+            return hit instanceof EntityHitResult entity && previous.getEntity() == entity.getEntity();
+        return consumedTarget instanceof BlockHitResult previous && hit instanceof BlockHitResult block
+                && block.getType() == HitResult.Type.BLOCK && previous.getBlockPos().equals(block.getBlockPos());
+    }
+
+    private boolean targetBlocksEquip() {
+        var hit = mc.crosshairTarget;
+        // Sneaking bypasses block actions but not item frame interactions.
+        if (hit instanceof EntityHitResult entity)
+            return sameTarget(hit) || entity.getEntity() instanceof net.minecraft.entity.decoration.ItemFrameEntity;
+        if (mc.player.shouldCancelInteraction()) return false;
+        if (sameTarget(hit)) return true;
+        if (!(hit instanceof BlockHitResult target) || hit.getType() != HitResult.Type.BLOCK) return false;
+
+        var block = mc.world.getBlockState(target.getBlockPos()).getBlock();
+        if (block == Blocks.NOTE_BLOCK || block == Blocks.LEVER) return true;
+        if (block == Blocks.REPEATER || block == Blocks.COMPARATOR) return mc.player.getAbilities().allowModifyWorld;
+        if (block == Blocks.DAYLIGHT_DETECTOR) return mc.player.canModifyBlocks();
+        if (block instanceof DoorBlock door) return door.getBlockSetType().canOpenByHand();
+        // Vanilla trapdoors hide their block set type. Only iron rejects hand opening.
+        if (block instanceof ButtonBlock || block instanceof FenceGateBlock || block instanceof TrapdoorBlock) {
+            return block != Blocks.IRON_TRAPDOOR && "minecraft".equals(Registries.BLOCK.getId(block).getNamespace());
+        }
+        return false;
+    }
+
+    private void cancelBlockedEquip() {
+        resetState();
+        // The trigger can change while the pending swap skips idle key detection.
+        keyWasDown = triggerMode.isMode(TriggerMode.KEYPRESS) && KeyUtils.isKeyPressed(activateKey.getKey());
+    }
+
+    private void processEquipState(int queued) {
+        if (mc.currentScreen != null || mc.player == null || !mc.player.isAlive()
+                || mc.player.isSpectator() || mc.player.isRiding()) {
             resetState();
+            return;
+        }
+        if (SilentRot.on()) {
             return;
         }
 
         PlayerEntity player = mc.player;
 
         if (equipState == EquipState.EQUIPPING) {
+
+            if (!swapDebounceTimer.hasReached(150)) return;
             if (actionSentThisTick || player.isUsingItem() || !AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()) {
                 return;
             }
@@ -307,32 +420,53 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
                 return;
             }
 
-            InventoryUtils.setInvSlot(chestSlot);
+            // A number key can reselect the current slot. Vanilla applies it
+            // after this step, before the player's queued Use.
+            if ((queued >= 0 && queued != chestSlot) || targetBlocksEquip()) {
+                cancelBlockedEquip();
+                return;
+            }
+            if (!InventoryUtils.setInvSlot(chestSlot)) return;
+            equipSlot = chestSlot;
             equipState = EquipState.USE_CHESTPLATE;
             currentStepDelayMs = Math.max(50L, randomDelay());
             delayTimer.reset();
         } else if (equipState == EquipState.USE_CHESTPLATE) {
-            if (actionSentThisTick || player.isUsingItem() || !AntibanbyDaduncs.canUseItemNow(Hand.MAIN_HAND) || AntibanbyDaduncs.isSlotPending()) {
+            if (mc.getOverlay() != null || !mc.isWindowFocused()
+                    || actionSentThisTick || player.isUsingItem() || !AntibanbyDaduncs.canUseItemNow(Hand.MAIN_HAND) || AntibanbyDaduncs.isSlotPending()) {
                 return;
             }
 
             if (!isChestplateEquipped()) {
                 if (!isChestplate(player.getMainHandStack())) {
-                    // The selected stack may have changed while waiting.
+
                     equipState = EquipState.EQUIPPING;
                     currentStepDelayMs = Math.max(50L, randomDelay());
                     delayTimer.reset();
                     return;
                 }
+                WorldUtils.refreshCrosshairTarget();
+                if (targetBlocksEquip()) {
+                    cancelBlockedEquip();
+                    return;
+                }
+                var target = mc.crosshairTarget;
+                boolean accepted;
                 usingChestplate = true;
                 try {
-                    dlindustries.uk.daduncs.utils.WorldUtils.useItem(player, Hand.MAIN_HAND);
+                    accepted = WorldUtils.useOnce(player, Hand.MAIN_HAND);
                 } finally {
                     usingChestplate = false;
                 }
-                // A valid use can open a container or be blocked by mining.
-                // Neither means that the chestplate was equipped.
+
                 if (!isChestplateEquipped()) {
+                    // A target can consume Use without equipping anything.
+                    // Release manual input instead of repeating the action.
+                    if (accepted) {
+                        consumedTarget = target;
+                        cancelBlockedEquip();
+                        return;
+                    }
                     currentStepDelayMs = Math.max(50L, randomDelay());
                     delayTimer.reset();
                     return;
@@ -354,9 +488,8 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
                 return;
             }
 
-            if (targetRestoreSlot != -1) {
-                InventoryUtils.setInvSlot(targetRestoreSlot);
-            }
+            if (targetRestoreSlot != -1 && (queued < 0 || queued == targetRestoreSlot)
+                    && !InventoryUtils.setInvSlot(targetRestoreSlot)) return;
 
             finishEquip();
         } else {
@@ -365,11 +498,6 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
     }
 
     private void finishEquip() {
-        long window = mc.getWindow().getHandle();
-        boolean physicallyHoldingRightClick = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS;
-        if (!physicallyHoldingRightClick) {
-            mc.options.useKey.setPressed(false);
-        }
         resetState();
         swapDebounceTimer.reset();
     }
@@ -471,8 +599,8 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
     }
 
     private boolean isSpear(ItemStack stack) {
-        if (stack.isEmpty()) return false;
-        return stack.getItem().getTranslationKey().toLowerCase().contains("spear") || stack.isOf(Items.TRIDENT);
+        if (stack == null || stack.isEmpty()) return false;
+        return stack.contains(DataComponentTypes.PIERCING_WEAPON);
     }
 
     private int getSpearSlot() {
@@ -488,9 +616,12 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
 
     private void resetState() {
         equipState = EquipState.IDLE;
+        attackSwap = false;
         previousSlot = -1;
+        equipSlot = -1;
         targetRestoreSlot = -1;
         wasSpearOnAttack = false;
+        groundTime = 0;
         currentStepDelayMs = 0;
         delayTimer.reset();
         keyWasDown = false;

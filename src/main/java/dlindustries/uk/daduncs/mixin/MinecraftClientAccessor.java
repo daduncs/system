@@ -45,4 +45,7 @@ public interface MinecraftClientAccessor {
 
 	@Accessor("attackCooldown")
 	int getAttackCooldown();
+
+	@Accessor("attackCooldown")
+	void setAttackCooldown(int attackCooldown);
 }

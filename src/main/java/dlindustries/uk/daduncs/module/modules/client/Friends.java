@@ -69,7 +69,7 @@ public final class Friends extends Module implements ButtonListener, AttackListe
         manager = System.INSTANCE.getFriendManager();
 
         eventManager.add(ButtonListener.class, this);
-        eventManager.add(AttackListener.class, this);
+        eventManager.add(AttackListener.class, this, 3);
         eventManager.add(HudListener.class, this);
 
         super.onEnable();

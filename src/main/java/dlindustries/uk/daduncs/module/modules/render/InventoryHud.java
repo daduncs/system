@@ -32,7 +32,6 @@ import dlindustries.uk.daduncs.render.Render2D;
 import dlindustries.uk.daduncs.utils.EncryptedString;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.item.ItemStack;
-import net.minecraft.util.Identifier;
 
 public final class InventoryHud extends Module implements HudListener {
 
@@ -52,7 +51,6 @@ public final class InventoryHud extends Module implements HudListener {
 	private final number fadeSize = new number(EncryptedString.of("Fade Size"), 4, 40, 18, 1).setVisibility(fading::getValue);
 	private final bool fadeGradient = new bool(EncryptedString.of("Fade Gradient"), true).setVisibility(fading::getValue);
 
-	private static final Identifier EMPTY = Identifier.of("system", "textures/gui/x.png");
 	private static final int BUBBLE = 20;
 	private static final int GAP = 2;
 	private static final float ROUND = 6f;
@@ -88,12 +86,13 @@ public final class InventoryHud extends Module implements HudListener {
 			int bubbleX = x + (slot - 9) % 9 * step;
 			int bubbleY = y + (slot - 9) / 9 * step;
 
-			bubble(context, bubbleX, bubbleY);
-
 			if (stack.isEmpty()) {
-				Render2D.drawRoundImage(context, bubbleX + 6, bubbleY + 6, 8, 8, 0f, EMPTY, Theme.fade(Theme.text, 0.22f));
+				Render2D.drawRoundRect(context, bubbleX, bubbleY, BUBBLE, BUBBLE, ROUND, 0x911D1B26);
+				Render2D.drawRoundOutline(context, bubbleX, bubbleY, BUBBLE, BUBBLE, ROUND, 0.75f,
+						outline.getValue() ? Theme.fade(Theme.accent, 0.45f) : 0x29FFFFFF);
 				continue;
 			}
+			bubble(context, bubbleX, bubbleY);
 
 			context.drawItem(stack, bubbleX + 2, bubbleY + 2);
 

@@ -30,7 +30,9 @@ public interface KeyBindingAccessor {
 	@Accessor("timesPressed")
 	int getTimesPressed();
 
+	@Accessor("timesPressed")
+	void setTimesPressed(int timesPressed);
+
 	@Accessor("boundKey")
 	InputUtil.Key getBoundKey();
 }
-

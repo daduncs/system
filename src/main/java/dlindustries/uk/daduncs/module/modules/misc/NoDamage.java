@@ -33,7 +33,7 @@ public final class NoDamage extends Module implements TickListener {
 
 	public NoDamage() {
 		super(EncryptedString.of("NoDamage") ,("0 damage from falling"), -1, Category.MISC);
-		setTag(EncryptedString.of("BANNABLE"));
+		setTag(EncryptedString.of("Single-player"));
 
 		addSettings(fallOnly);
 	}
@@ -48,10 +48,7 @@ public final class NoDamage extends Module implements TickListener {
 	public void onDisable() {
 		eventManager.remove(TickListener.class, this);
 
-		if (mc.player != null) {
-			mc.player.setInvulnerable(mc.player.isCreative());
-			server(false);
-		}
+		if (mc.player != null && mc.isInSingleplayer()) applyProtection(false);
 
 		super.onDisable();
 	}
@@ -61,23 +58,20 @@ public final class NoDamage extends Module implements TickListener {
 		if (mc.player == null || !mc.isInSingleplayer())
 			return;
 
-		mc.player.fallDistance = 0;
-		server(true);
-
-		if (!fallOnly.getValue())
-			mc.player.setInvulnerable(true);
+		applyProtection(!fallOnly.getValue());
 	}
 
-	private void server(boolean state) {
-		if (mc.getServer() == null) return;
-
-		ServerPlayerEntity player = mc.getServer().getPlayerManager().getPlayer(mc.player.getUuid());
-		if (player == null)
-			return;
-
-		player.fallDistance = 0;
-
-		if (!fallOnly.getValue())
-			player.setInvulnerable(state || player.isCreative());
+	private void applyProtection(boolean full) {
+		mc.player.fallDistance = 0;
+		mc.player.setInvulnerable(full || mc.player.getAbilities().invulnerable);
+		var server = mc.getServer();
+		if (server == null) return;
+		var id = mc.player.getUuid();
+		server.execute(() -> {
+			ServerPlayerEntity player = server.getPlayerManager().getPlayer(id);
+			if (player == null) return;
+			player.fallDistance = 0;
+			player.setInvulnerable(full || player.getAbilities().invulnerable);
+		});
 	}
 }

@@ -37,6 +37,7 @@ import java.util.List;
 import static dlindustries.uk.daduncs.System.mc;
 
 public final class ModuleButton {
+	private final List<RenderableSetting> allSettings = new ArrayList<>();
 	public List<RenderableSetting> settings = new ArrayList<>();
 	public Window parent;
 	public Module module;
@@ -57,23 +58,56 @@ public final class ModuleButton {
 		settingOffset = parent.getHeight();
 		for (Setting<?> setting : module.getSettings()) {
 			if (setting instanceof bool booleanSetting)
-				settings.add(new CheckBox(this, booleanSetting, settingOffset));
+				allSettings.add(new CheckBox(this, booleanSetting, settingOffset));
 			else if (setting instanceof number numberSetting)
-				settings.add(new Slider(this, numberSetting, settingOffset));
+				allSettings.add(new Slider(this, numberSetting, settingOffset));
 			else if (setting instanceof mode<?> modeSetting)
-				settings.add(new ModeBox(this, modeSetting, settingOffset));
+				allSettings.add(new ModeBox(this, modeSetting, settingOffset));
+			else if (setting instanceof Status status)
+				allSettings.add(new RenderableSetting(this, status, settingOffset) {
+					@Override
+					public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+						super.render(context, mouseX, mouseY, delta);
+						TextRenderer.drawStatus(status.value(), context, parentX() + 6,
+								parentY() + parentOffset() + offset + parentHeight() / 2, parentWidth() - 12, 1f);
+					}
+				});
 			else if (setting instanceof bind keybindSetting)
-				settings.add(new KeybindBox(this, keybindSetting, settingOffset));
+				allSettings.add(new KeybindBox(this, keybindSetting, settingOffset));
 			else if (setting instanceof string stringSetting)
-				settings.add(new StringBox(this, stringSetting, settingOffset));
+				allSettings.add(new StringBox(this, stringSetting, settingOffset));
 			else if (setting instanceof range minMaxSetting)
-				settings.add(new MinMaxSlider(this, minMaxSetting, settingOffset));
+				allSettings.add(new MinMaxSlider(this, minMaxSetting, settingOffset));
+			else if (setting instanceof button buttonSetting)
+				allSettings.add(new ActionBox(this, buttonSetting, settingOffset));
+		}
+		syncVisibleSettings();
+	}
 
-			settingOffset += parent.getHeight();
+	public void syncVisibleSettings() {
+		settings.clear();
+		settingOffset = parent.getHeight();
+		for (RenderableSetting renderableSetting : allSettings) {
+			if (renderableSetting.setting.isVisible()) {
+				renderableSetting.offset = settingOffset;
+				settings.add(renderableSetting);
+				settingOffset += parent.getHeight();
+			} else {
+				renderableSetting.mouseOver = false;
+				if (renderableSetting instanceof KeybindBox keybindBox && keybindBox.keybind.isListening()) {
+					keybindBox.keybind.setListening(false);
+				} else if (renderableSetting instanceof Slider slider) {
+					slider.dragging = false;
+				} else if (renderableSetting instanceof MinMaxSlider slider) {
+					slider.draggingMin = false;
+					slider.draggingMax = false;
+				}
+			}
 		}
 	}
 
 	public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+		syncVisibleSettings();
 		if (parent.getY() + offset > MinecraftClient.getInstance().getWindow().getHeight())
 			return;
 
@@ -192,23 +226,27 @@ public final class ModuleButton {
 	}
 
 	public void keyPressed(int keyCode, int scanCode, int modifiers) {
-		for (RenderableSetting setting : settings)
+		syncVisibleSettings();
+		for (RenderableSetting setting : new ArrayList<>(settings))
 			setting.keyPressed(keyCode, scanCode, modifiers);
+		syncVisibleSettings();
 	}
 
 	public void mouseDragged(double mouseX, double mouseY, int button, double deltaX, double deltaY) {
+		syncVisibleSettings();
 		if (extended)
-			for (RenderableSetting renderableSetting : settings)
+			for (RenderableSetting renderableSetting : new ArrayList<>(settings))
 				renderableSetting.mouseDragged(mouseX, mouseY, button, deltaX, deltaY);
 	}
 
 	public void mouseClicked(double mouseX, double mouseY, int button) {
+		syncVisibleSettings();
 		if (isHovered(mouseX, mouseY)) {
 			if (button == 0)
 				module.toggle();
 
 			if (button == 1) {
-				if (module.getSettings().isEmpty()) return;
+				if (settings.isEmpty()) return;
 				if (!extended)
 					onExtend();
 
@@ -216,9 +254,10 @@ public final class ModuleButton {
 			}
 		}
 		if (extended) {
-			for (RenderableSetting renderableSetting : settings) {
+			for (RenderableSetting renderableSetting : new ArrayList<>(settings)) {
 				renderableSetting.mouseClicked(mouseX, mouseY, button);
 			}
+			syncVisibleSettings();
 		}
 	}
 
@@ -226,13 +265,14 @@ public final class ModuleButton {
 		this.currentAlpha = null;
 		this.currentColor = null;
 
-		for (RenderableSetting renderableSetting : settings)
+		for (RenderableSetting renderableSetting : allSettings)
 			renderableSetting.onGuiClose();
 	}
 
 	public void mouseReleased(double mouseX, double mouseY, int button) {
-		for (RenderableSetting renderableSetting : settings)
+		for (RenderableSetting renderableSetting : allSettings)
 			renderableSetting.mouseReleased(mouseX, mouseY, button);
+		syncVisibleSettings();
 	}
 
 	public boolean isHovered(double mouseX, double mouseY) {

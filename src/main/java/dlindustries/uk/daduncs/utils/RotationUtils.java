@@ -38,7 +38,7 @@ public final class RotationUtils {
 	}
 
 	public static BlockPos getEyesBlockPos() {
-		return new BlockPos((int) getEyesPos(mc.player).x, (int) getEyesPos(mc.player).y, (int) getEyesPos(mc.player).z);
+		return BlockPos.ofFloored(getEyesPos(mc.player));
 	}
 
 	public static Vec3d getPlayerLookVec(float yaw, float pitch) {
@@ -65,9 +65,10 @@ public final class RotationUtils {
 	}
 
 	public static Rotation getSmoothRotation(Rotation from, Rotation to, double speed) {
+		float t = (float) speed;
 		return new Rotation(
-				MathHelper.lerpAngleDegrees((float) speed, (float) from.yaw(), (float) to.yaw()),
-				MathHelper.lerpAngleDegrees((float) speed, (float) from.pitch(), (float) to.pitch())
+				MathHelper.lerpAngleDegrees(t, (float) from.yaw(), (float) to.yaw()),
+				MathHelper.clamp(MathHelper.lerp(t, (float) from.pitch(), (float) to.pitch()), -90.0F, 90.0F)
 		);
 	}
 
@@ -107,16 +108,27 @@ public final class RotationUtils {
 	}
 
 	public static double getSensitivity() {
-		if (mc.options != null && mc.options.getMouseSensitivity() != null) {
-			return mc.options.getMouseSensitivity().getValue();
+		if (mc == null || mc.options == null || mc.options.getMouseSensitivity() == null) {
+			return 0.5;
 		}
-		return 0.5;
+		return mc.options.getMouseSensitivity().getValue();
+	}
+
+	public static double mouseScale() {
+		double f = getSensitivity() * 0.6F + 0.2F;
+		return f * f * f * 8.0;
+	}
+
+	public static float mouseDelta(long counts, double scale) {
+		return (float) (counts * scale) * 0.15F;
 	}
 
 	public static double getGCD() {
-		double sens = getSensitivity();
-		double f = sens * 0.6 + 0.2;
-		return f * f * f * 1.2;
+		return mouseScale() * 0.15F;
+	}
+
+	public static double mouseInput(double degrees, double scale) {
+		return Math.round(degrees / (scale * 0.15F)) * scale;
 	}
 
 	public static float quantizeAngle(double delta, double gcd) {
@@ -134,40 +146,28 @@ public final class RotationUtils {
 	}
 
 	public static Rotation applyGCD(float fromYaw, float fromPitch, float targetYaw, float targetPitch, double[] remainder, boolean couplePitchTremor) {
-		double gcd = getGCD();
-		if (gcd <= 0.00001) return new Rotation(targetYaw, MathHelper.clamp(targetPitch, -90.0F, 90.0F));
+		float clampedTargetPitch = MathHelper.clamp(targetPitch, -90.0F, 90.0F);
+		double scale = mouseScale();
+		double gcd = scale * 0.15F;
+		if (gcd <= 0.00001) return new Rotation(targetYaw, clampedTargetPitch);
 
-		double diffYaw = MathHelper.wrapDegrees(targetYaw - fromYaw) + (remainder != null ? remainder[0] : 0);
-		double diffPitch = (targetPitch - fromPitch) + (remainder != null ? remainder[1] : 0);
+		double remYaw = remainder != null ? remainder[0] : 0.0;
+		double remPitch = remainder != null ? remainder[1] : 0.0;
+		double diffYaw = MathHelper.wrapDegrees(targetYaw - fromYaw) + remYaw;
+		double diffPitch = (clampedTargetPitch - fromPitch) + remPitch;
 
 		long stepsYaw = Math.round(diffYaw / gcd);
 		long stepsPitch = Math.round(diffPitch / gcd);
 
-		if (couplePitchTremor) {
-			long timeMs = System.currentTimeMillis();
-			if (stepsYaw != 0 && stepsPitch == 0 && Math.abs(fromPitch) < 88.0f) {
-				double tremorWave = Math.sin(timeMs * 0.024);
-				if (Math.abs(tremorWave) > 0.45) {
-					stepsPitch = (long) Math.signum(tremorWave);
-				}
-			} else if (stepsPitch != 0 && stepsYaw == 0) {
-				double tremorWave = Math.cos(timeMs * 0.024);
-				if (Math.abs(tremorWave) > 0.45) {
-					stepsYaw = (long) Math.signum(tremorWave);
-				}
-			}
-		}
-
-		double deltaYaw = (double) stepsYaw * gcd;
-		double deltaPitch = (double) stepsPitch * gcd;
+		float deltaYaw = mouseDelta(stepsYaw, scale);
+		float deltaPitch = mouseDelta(stepsPitch, scale);
+		float quantizedYaw = fromYaw + deltaYaw;
+		float quantizedPitch = MathHelper.clamp(fromPitch + deltaPitch, -90.0F, 90.0F);
 
 		if (remainder != null) {
-			remainder[0] = diffYaw - deltaYaw;
-			remainder[1] = diffPitch - deltaPitch;
+			remainder[0] = diffYaw - stepsYaw * gcd;
+			remainder[1] = diffPitch - ((double) quantizedPitch - (double) fromPitch);
 		}
-
-		float quantizedYaw = (float) ((double) fromYaw + deltaYaw);
-		float quantizedPitch = MathHelper.clamp((float) ((double) fromPitch + deltaPitch), -90.0F, 90.0F);
 
 		return new Rotation(quantizedYaw, quantizedPitch);
 	}
@@ -209,5 +209,3 @@ public final class RotationUtils {
 		return t * t * t * (10.0 - 15.0 * t + 6.0 * t * t);
 	}
 }
-
-

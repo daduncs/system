@@ -81,19 +81,19 @@ public final class SilentAim {
 		}
 
 		float delta = deltaSeconds();
-		float[] client = {mc.player.getYaw(), mc.player.getPitch()};
+		float[] client = {mc.player.getYaw(), MathHelper.clamp(mc.player.getPitch(), -90f, 90f)};
 
-		float targetYaw = lerpAngle(lastRotations[0], client[0], delta, yawSpeed * 2.5f);
-		float targetPitch = lerpAngle(lastRotations[1], client[1], delta, pitchSpeed * 2.5f);
-		lastRotations = fixed(lastRotations, new float[]{targetYaw, targetPitch});
-
-		float yawDiff = Math.abs(MathHelper.wrapDegrees(lastRotations[0] - client[0]));
-		float pitchDiff = Math.abs(lastRotations[1] - client[1]);
-
-		if (yawDiff < 1f && pitchDiff < 1f) {
+		float gcd = computeGcd();
+		float curYawDiff = Math.abs(MathHelper.wrapDegrees(lastRotations[0] - client[0]));
+		float curPitchDiff = Math.abs(lastRotations[1] - client[1]);
+		if (curYawDiff <= gcd * 0.5f && curPitchDiff <= gcd * 0.5f) {
 			stop(requester);
 			return false;
 		}
+
+		float targetYaw = lerpAngle(lastRotations[0], client[0], delta, yawSpeed * 2.5f);
+		float targetPitch = lerpPitch(lastRotations[1], client[1], delta, pitchSpeed * 2.5f);
+		lastRotations = fixed(lastRotations, new float[]{targetYaw, targetPitch});
 
 		apply(lastRotations);
 		return true;
@@ -166,7 +166,7 @@ public final class SilentAim {
 		float delta = deltaSeconds();
 		return new float[]{
 				lerpAngle(last[0], wanted[0], delta, yawSpeed * 2.5f),
-				lerpAngle(last[1], wanted[1], delta, pitchSpeed * 2.5f)
+				lerpPitch(last[1], wanted[1], delta, pitchSpeed * 2.5f)
 		};
 	}
 
@@ -177,25 +177,39 @@ public final class SilentAim {
 		return current + Math.signum(diff) * step;
 	}
 
+	private static float lerpPitch(float current, float target, float delta, float speed) {
+		float diff = MathHelper.clamp(target, -90f, 90f) - current;
+		float step = speed * delta;
+		if (Math.abs(diff) <= step) return current + diff;
+		return current + Math.signum(diff) * step;
+	}
+
 	private static float[] fixed(float[] previous, float[] current) {
 		float yawDiff = MathHelper.wrapDegrees(current[0] - previous[0]);
-		float pitchDiff = MathHelper.wrapDegrees(current[1] - previous[1]);
+		float pitchDiff = MathHelper.clamp(current[1], -90f, 90f) - previous[1];
 		return gcd(new float[]{previous[0] + yawDiff, previous[1] + pitchDiff}, previous);
 	}
 
+	private static float computeGcd() {
+		double sens = mc != null && mc.options != null && mc.options.getMouseSensitivity() != null
+				? mc.options.getMouseSensitivity().getValue() : 0.5;
+		double f = sens * 0.6F + 0.2F;
+		return (float) (f * f * f * 8.0 * 0.15F);
+	}
+
 	private static float[] gcd(float[] rotations, float[] last) {
-		float f = (float) (mc.options.getMouseSensitivity().getValue() * 0.6f + 0.2f);
-		float gcd = f * f * f * 1.2f;
+		float gcd = computeGcd();
 
 		float yaw = gcdYawRemainder + MathHelper.wrapDegrees(rotations[0] - last[0]);
-		float pitch = gcdPitchRemainder + (rotations[1] - last[1]);
+		float pitch = gcdPitchRemainder + (MathHelper.clamp(rotations[1], -90f, 90f) - last[1]);
 		float snappedYaw = gcd <= 1e-6f ? yaw : Math.round(yaw / gcd) * gcd;
 		float snappedPitch = gcd <= 1e-6f ? pitch : Math.round(pitch / gcd) * gcd;
 
+		float clampedPitch = MathHelper.clamp(last[1] + snappedPitch, -90f, 90f);
 		gcdYawRemainder = MathHelper.wrapDegrees(yaw - snappedYaw);
-		gcdPitchRemainder = pitch - snappedPitch;
+		gcdPitchRemainder = pitch - (clampedPitch - last[1]);
 
-		return new float[]{last[0] + snappedYaw, MathHelper.clamp(last[1] + snappedPitch, -90f, 90f)};
+		return new float[]{last[0] + snappedYaw, clampedPitch};
 	}
 
 	private static float[] continuity(float[] last, float[] target) {
@@ -208,7 +222,7 @@ public final class SilentAim {
 		Vec3d diff = to.subtract(from);
 		double distance = Math.hypot(diff.x, diff.z);
 		float yaw = MathHelper.wrapDegrees((float) Math.toDegrees(Math.atan2(diff.z, diff.x)) - 90f);
-		float pitch = MathHelper.wrapDegrees((float) -Math.toDegrees(Math.atan2(diff.y, distance)));
+		float pitch = MathHelper.clamp((float) -Math.toDegrees(Math.atan2(diff.y, distance)), -90f, 90f);
 		return new float[]{yaw, pitch};
 	}
 
@@ -257,7 +271,9 @@ public final class SilentAim {
 	}
 
 	private static boolean visible(Vec3d point, float partial) {
-		HitResult hit = mc.world.raycast(new RaycastContext(mc.player.getCameraPosVec(partial), point,
+		Vec3d eye = mc.player.getCameraPosVec(partial);
+		if (eye.squaredDistanceTo(point) > 9.0d) return false;
+		HitResult hit = mc.world.raycast(new RaycastContext(eye, point,
 				RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, mc.player));
 		return hit.getType() == HitResult.Type.MISS || hit.getPos().squaredDistanceTo(point) < 1.0e-6d;
 	}

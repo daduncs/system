@@ -24,13 +24,15 @@ import dlindustries.uk.daduncs.event.EventManager;
 import dlindustries.uk.daduncs.event.events.PacketReceiveListener;
 import dlindustries.uk.daduncs.event.events.PacketSendListener;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
-import dlindustries.uk.daduncs.managers.Recorder;
 import io.netty.channel.ChannelFutureListener;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.network.ClientConnection;
 import net.minecraft.network.NetworkSide;
 import net.minecraft.network.listener.PacketListener;
 import net.minecraft.network.packet.Packet;
+import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
+import net.minecraft.network.packet.s2c.play.PlayerRespawnS2CPacket;
+import net.minecraft.network.packet.s2c.play.UpdateSelectedSlotS2CPacket;
 import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -46,27 +48,23 @@ public class ClientConnectionMixin {
 			return;
 		}
 
-		MinecraftClient client = MinecraftClient.getInstance();
-		if (client != null && !client.isOnThread()) {
-			client.execute(() -> {
-				AntibanbyDaduncs.onPacketReceive(packet);
-				Recorder tm = Recorder.getInstance();
-				if (tm != null) {
-					tm.recordPacketReceive(packet);
-				}
-			});
-		} else {
-			AntibanbyDaduncs.onPacketReceive(packet);
-			Recorder tm = Recorder.getInstance();
-			if (tm != null) {
-				tm.recordPacketReceive(packet);
-			}
+		var event = new PacketReceiveListener.PacketReceiveEvent(packet);
+		EventManager.fire(event);
+		if (event.isCancelled()) {
+			ci.cancel();
+			return;
 		}
 
-		PacketReceiveListener.PacketReceiveEvent event = new PacketReceiveListener.PacketReceiveEvent(packet);
-
-		EventManager.fire(event);
-		if (event.isCancelled()) ci.cancel();
+		boolean handledSynchronously = packet instanceof UpdateSelectedSlotS2CPacket
+				|| packet instanceof PlayerPositionLookS2CPacket
+				|| packet instanceof PlayerRespawnS2CPacket;
+		if (handledSynchronously) return;
+		MinecraftClient client = MinecraftClient.getInstance();
+		if (client != null && !client.isOnThread()) {
+			client.execute(() -> AntibanbyDaduncs.onPacketReceive(packet));
+		} else {
+			AntibanbyDaduncs.onPacketReceive(packet);
+		}
 	}
 
 	@Inject(method = "send(Lnet/minecraft/network/packet/Packet;Lio/netty/channel/ChannelFutureListener;Z)V", at = @At("HEAD"), cancellable = true)
@@ -83,10 +81,6 @@ public class ClientConnectionMixin {
 	@Inject(method = "send(Lnet/minecraft/network/packet/Packet;Lio/netty/channel/ChannelFutureListener;Z)V", at = @At("RETURN"))
 	private void afterPacketSend(Packet<?> packet, @Nullable ChannelFutureListener callback, boolean flush, CallbackInfo ci) {
 		if (((ClientConnection) (Object) this).getSide() != NetworkSide.CLIENTBOUND) return;
-		Recorder tm = Recorder.getInstance();
-		if (tm != null) {
-			tm.recordPacket(packet);
-		}
 
 		EventManager.fire(new PacketSendListener.PacketSendEvent(packet));
 	}

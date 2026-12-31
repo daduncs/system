@@ -151,20 +151,29 @@ public final class Picker {
 
 	private static void code(DrawContext context, int centre, int y, float alpha) {
 		String shown = typing ? "#" + entry : String.format("#%06X", editing.getValue() & 0xFFFFFF);
-		int width = TextRenderer.smallWidth(shown);
-
-		Render2D.drawRoundRect(context, centre - ENTRY / 2f, y, ENTRY, BAR, BAR / 2f,
-				Theme.fade(typing ? Theme.field : Theme.off, alpha * (typing ? 1f : 0.5f)));
-
-		TextRenderer.drawSmall(shown, context, centre - width / 2, y + 6,
-				Theme.fade(typing ? Theme.accent : Theme.text, alpha));
-
-		if (typing && java.lang.System.currentTimeMillis() % 1000L < 500L)
-			Render2D.drawRoundRect(context, centre + width / 2f + 2f, y + 3, 1, 8, 0.5f,
-					Theme.fade(Theme.accent, alpha));
+		int left = centre - ENTRY / 2;
+		int ink = Theme.fade(Theme.text, alpha);
+		Render2D.drawRoundRect(context, left, y, ENTRY, BAR, BAR / 2f, Theme.fade(Theme.field, alpha));
+		int swatch = typing && entry.length() == 6 ? Integer.parseInt(entry, 16) : editing.getValue();
+		Render2D.drawCircle(context, left + 8, y + 7, 4, Theme.fade(swatch | 0xFF000000, alpha));
+		Render2D.drawRoundOutline(context, left + 4, y + 3, 8, 8, 4, 0.85f, Theme.fade(0xA0FFFFFF, alpha));
+		int start = typing ? left + 15 : centre - TextRenderer.smallWidth(shown) / 2;
+		TextRenderer.drawSmall(shown, context, start, y + 6, ink);
+		if (!typing) return;
+		Render2D.drawRoundOutline(context, left, y, ENTRY, BAR, BAR / 2f, 0.85f, Theme.fade(Theme.lift(Theme.accent), alpha));
+		if (entry.length() == 6)
+			Render2D.drawCheck(context, left + ENTRY - 10, y + 7, ink);
+		else {
+			String count = entry.length() + "/6";
+			TextRenderer.drawTiny(count, context, left + ENTRY - TextRenderer.tinyWidth(count) - 6, y + 6, ink);
+		}
+		if (java.lang.System.currentTimeMillis() % 1000L < 500L)
+			Render2D.drawRoundRect(context, start + TextRenderer.smallWidth(shown) + 2, y + 3, 1, 8, 0.5f, ink);
 	}
 
 	private static void ring(DrawContext context, float x, float y, float size, float alpha) {
+		Render2D.drawRoundOutline(context, x - size / 2f - 1, y - size / 2f - 1, size + 2, size + 2,
+				size / 2f + 1, 2.5f, Theme.fade(0xDA151520, alpha));
 		Render2D.drawRoundOutline(context, x - size / 2f, y - size / 2f, size, size, size / 2f,
 				1.5f, Theme.fade(0xFFFFFFFF, alpha));
 	}

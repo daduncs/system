@@ -31,5 +31,8 @@ public interface ClientPlayerInteractionManagerAccessor {
 	void syncSlot();
 
 	@Accessor("lastSelectedSlot")
+	int getLastSelectedSlot();
+
+	@Accessor("lastSelectedSlot")
 	void setLastSelectedSlot(int slot);
 }

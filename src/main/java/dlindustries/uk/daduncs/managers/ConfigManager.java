@@ -26,6 +26,8 @@ import com.google.gson.JsonObject;
 import dlindustries.uk.daduncs.System;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.modules.client.ClickGUI;
+import dlindustries.uk.daduncs.module.modules.render.ModuleHud;
+import dlindustries.uk.daduncs.module.modules.render.Watermark;
 import dlindustries.uk.daduncs.module.setting.Setting;
 import dlindustries.uk.daduncs.module.setting.bind;
 import dlindustries.uk.daduncs.module.setting.bool;
@@ -120,11 +122,20 @@ public final class ConfigManager {
 
     public void init() {
         refresh();
+        boolean loaded = false;
         if (!active.isEmpty() && file(active).exists()) {
-            apply(active);
-        } else if (!configs.isEmpty()) {
-            apply(configs.get(0).name());
-        } else {
+            loaded = apply(active);
+        }
+        if (!loaded && !configs.isEmpty()) {
+            for (Config cfg : configs) {
+                if (cfg != null && !cfg.name().equalsIgnoreCase(active) && apply(cfg.name())) {
+                    loaded = true;
+                    break;
+                }
+            }
+        }
+        if (!loaded) {
+            applyHudDefaults();
             Path oldProfile = profileFolderPath.resolve("profile.json");
             if (Files.isRegularFile(oldProfile)) {
                 System.INSTANCE.getProfileManager().loadProfile(oldProfile, false);
@@ -359,6 +370,30 @@ public final class ConfigManager {
         }
     }
 
+    public boolean createNew() {
+        ProfileManager profiles = System.INSTANCE.getProfileManager();
+        JsonObject previous = profiles.createProfile();
+        if (!profiles.isProfile(previous)) return false;
+
+        String name = uniqueName("New Config");
+        resetMemoryState();
+
+        for (Module module : System.INSTANCE.getModuleManager().getModules()) {
+            if (module instanceof ClickGUI) {
+                module.setEnabledStatus(true);
+            } else if (!(module instanceof Watermark) && module.isEnabled()) {
+                module.setEnabled(false);
+            }
+        }
+        if (!saveAs(name)) {
+            profiles.applyProfile(previous, true);
+            ClickGUI.syncTheme();
+            return false;
+        }
+        profiles.saveProfile();
+        return true;
+    }
+
     public void reset() {
         resetMemoryState();
         save();
@@ -386,21 +421,41 @@ public final class ConfigManager {
 
             for (Setting<?> setting : module.getSettings()) {
                 try {
-                    resetSetting(setting);
+                    resetSetting(module, setting);
                 } catch (Throwable ignored) {
                 }
             }
+
+            try {
+                module.resetExtra();
+            } catch (Throwable ignored) {
+            }
         }
 
+        dlindustries.uk.daduncs.gui.HudEditor.resetSpots();
+        applyHudDefaults();
         ClickGUI.syncTheme();
     }
 
-    private void resetSetting(Setting<?> setting) {
+    private void applyHudDefaults() {
+        ModuleHud hud = System.INSTANCE.getModuleManager().getModule(ModuleHud.class);
+        if (hud != null) hud.applyDefaults();
+        Watermark watermark = System.INSTANCE.getModuleManager().getModule(Watermark.class);
+        if (watermark != null && !watermark.isEnabled()) watermark.setEnabled(true);
+    }
+
+    private void resetSetting(Module module, Setting<?> setting) {
         switch (setting) {
             case bool b -> b.setValue(b.getOriginalValue());
             case number n -> n.setValue(n.getOriginalValue());
             case mode<?> m -> m.setModeIndex(m.getOriginalValue());
-            case bind k -> k.setKey(k.getOriginalKey());
+            case bind k -> {
+                k.setKey(k.getOriginalKey());
+                k.setHold(false);
+                if (k.isModuleKey() && module != null) {
+                    module.setKey(k.getOriginalKey());
+                }
+            }
             case range r -> {
                 r.setMinValue(r.getOriginalMinValue());
                 r.setMaxValue(r.getOriginalMaxValue());

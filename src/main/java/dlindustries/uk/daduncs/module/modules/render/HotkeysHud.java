@@ -125,13 +125,15 @@ public final class HotkeysHud extends Module implements HudListener {
 		int height = Math.round((25 + bound.size() * ROW) * (0.9f + 0.1f * show.overshoot()));
 		int width = Math.max(WIDTH, 9 + TextRenderer.smallBoldWidth(EncryptedString.of("Hotkeys")) + 12 + 13 + 9);
 
+		int badge = 22;
+		int longest = 0;
 		for (Module module : bound) {
 			bind key = keyOf(module);
 			String label = key == null ? "" : key.getKeyName();
-			int needed = 25 + TextRenderer.smallWidth(module.getName()) + 10 + TextRenderer.smallWidth(label) + 9 + 9;
-
-			width = Math.max(width, needed);
+			longest = Math.max(longest, TextRenderer.smallWidth(module.getName()));
+			badge = Math.max(badge, TextRenderer.smallWidth(label) + 10);
 		}
+		width = Math.max(width, 25 + longest + 10 + badge + 9);
 
 		if (fading.getValue())
 			Render2D.drawFade(context, x, y, width, height, 12, fadeSize.getValueFloat(), fadeGradient.getValue(), fade);
@@ -158,9 +160,12 @@ public final class HotkeysHud extends Module implements HudListener {
 			Render2D.drawRoundImage(context, x + 9, row + 3, 12, 12, 0f, icon(module.getCategory()), colour);
 			TextRenderer.drawSmall(module.getName(), context, x + 25, row + 8, colour);
 
-			int badge = TextRenderer.smallWidth(label) + 9;
-			Render2D.drawRoundRect(context, x + width - 9 - badge, row + 3, badge, 13, 4, Theme.fade(colour, 0.16f * fade));
-			TextRenderer.drawSmall(label, context, x + width - 5 - badge, row + 9, colour);
+			int left = x + width - 9 - badge;
+			boolean active = module.isEnabled();
+			int fill = active ? Theme.lerp(Theme.accent, Theme.text, 0.45f) : 0x20FFFFFF;
+			Render2D.drawRoundRect(context, left, row + 3, badge, 13, 4, Theme.fade(fill, fade));
+			TextRenderer.drawSmall(label, context, left + (badge - TextRenderer.smallWidth(label)) / 2, row + 9,
+					Theme.fade(active ? Theme.cardSolid : Theme.text, fade));
 
 			row += ROW;
 		}

@@ -20,6 +20,7 @@
 
 package dlindustries.uk.daduncs.mixin;
 
+import dlindustries.uk.daduncs.utils.LocalChat;
 import dlindustries.uk.daduncs.System;
 import dlindustries.uk.daduncs.gui.HudEditor;
 import net.minecraft.client.gui.Click;
@@ -63,6 +64,6 @@ public class ChatScreenMixin {
 		ci.cancel();
 		mc.inGameHud.getChatHud().addToMessageHistory(chatText);
 		System.INSTANCE.getConfigManager().reset();
-		mc.inGameHud.getChatHud().addMessage(Text.literal("config was reset"));
+		LocalChat.show(Text.literal("config was reset"));
 	}
 }

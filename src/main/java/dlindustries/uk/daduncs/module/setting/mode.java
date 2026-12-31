@@ -21,19 +21,70 @@
 package dlindustries.uk.daduncs.module.setting;
 
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 
 public final class mode<T extends Enum<T>> extends Setting<mode<T>> {
 	public int index;
 	private final List<T> possibleValues;
 	private final int originalValue;
+	private final Map<T, String> modeLabels;
+	private final Map<T, CharSequence> modeTags;
+	private final Map<T, CharSequence> modeDescriptions;
 
 	public mode(CharSequence name, T defaultValue, Class<T> type) {
 		super(name);
 		T[] values = type.getEnumConstants();
 		this.possibleValues = Arrays.asList(values);
-		this.index = this.possibleValues.indexOf(defaultValue);
+		int idx = this.possibleValues.indexOf(defaultValue);
+		this.index = idx >= 0 ? idx : 0;
 		this.originalValue = this.index;
+		this.modeLabels = new EnumMap<>(type);
+		this.modeTags = new EnumMap<>(type);
+		this.modeDescriptions = new EnumMap<>(type);
+	}
+
+	public mode<T> setModeLabel(T mode, String label) {
+		modeLabels.put(mode, label);
+		return this;
+	}
+
+	public String getModeLabel() {
+		return getModeLabel(index);
+	}
+
+	public String getModeLabel(int option) {
+		T selected = possibleValues.get(option);
+		return modeLabels.getOrDefault(selected, selected.name().replace('_', ' '));
+	}
+
+	public mode<T> setModeTag(T mode, CharSequence tag) {
+		if (mode != null) {
+			if (tag == null) modeTags.remove(mode);
+			else modeTags.put(mode, tag);
+		}
+		return this;
+	}
+
+	public mode<T> setModeDescription(T mode, CharSequence description) {
+		if (mode != null) {
+			if (description == null) modeDescriptions.remove(mode);
+			else modeDescriptions.put(mode, description);
+		}
+		return this;
+	}
+
+	@Override
+	public CharSequence getTag() {
+		CharSequence modeTag = modeTags.get(getMode());
+		return modeTag != null ? modeTag : super.getTag();
+	}
+
+	@Override
+	public CharSequence getDescription() {
+		CharSequence modeDescription = modeDescriptions.get(getMode());
+		return modeDescription != null ? modeDescription : super.getDescription();
 	}
 
 	public T getMode() {
@@ -41,7 +92,9 @@ public final class mode<T extends Enum<T>> extends Setting<mode<T>> {
 	}
 
 	public void setMode(T mode) {
-		index = possibleValues.indexOf(mode);
+		int idx = possibleValues.indexOf(mode);
+		if (idx >= 0)
+			index = idx;
 	}
 
 	public void setModeIndex(int mode) {
@@ -64,6 +117,6 @@ public final class mode<T extends Enum<T>> extends Setting<mode<T>> {
 	}
 
 	public boolean isMode(T mode) {
-		return index == possibleValues.indexOf(mode);
+		return mode != null && index == possibleValues.indexOf(mode);
 	}
 }

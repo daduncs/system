@@ -30,9 +30,9 @@ import dlindustries.uk.daduncs.utils.BlockUtils;
 import dlindustries.uk.daduncs.utils.EncryptedString;
 import dlindustries.uk.daduncs.utils.WorldUtils;
 import net.minecraft.block.Blocks;
+import net.minecraft.component.DataComponentTypes;
 import net.minecraft.item.Items;
 import net.minecraft.util.hit.BlockHitResult;
-
 
 public final class Prevent extends Module implements ItemUseListener, AttackListener, BlockBreakingListener {
 	private final bool doubleGlowstone = new bool(EncryptedString.of("Double Glowstone"), false)
@@ -77,6 +77,8 @@ public final class Prevent extends Module implements ItemUseListener, AttackList
 	@Override
 	public void onAttack(AttackEvent event) {
 		if (mc.player == null || mc.crosshairTarget == null) return;
+
+		if (mc.player.getMainHandStack().contains(DataComponentTypes.PIERCING_WEAPON)) return;
 		if (mc.crosshairTarget instanceof BlockHitResult hit) {
 			if (BlockUtils.isBlock(hit.getBlockPos(), Blocks.OBSIDIAN) && obiPunch.getValue() && mc.player.isHolding(Items.END_CRYSTAL))
 				event.cancel();
@@ -95,6 +97,7 @@ public final class Prevent extends Module implements ItemUseListener, AttackList
 	@Override
 	public void onItemUse(ItemUseEvent event) {
 		if (mc.player == null || mc.crosshairTarget == null) return;
+
 		if (mc.crosshairTarget instanceof BlockHitResult hit) {
 			if (antiExplode.getValue()
 					&& BlockUtils.isBlock(hit.getBlockPos(), Blocks.RESPAWN_ANCHOR)

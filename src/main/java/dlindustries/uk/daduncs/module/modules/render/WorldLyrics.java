@@ -57,6 +57,7 @@ public final class WorldLyrics extends Module implements GameRenderListener {
 	private static final float TILT = 14f;
 
 	private final bool artColours = new bool(EncryptedString.of("Art Colors"), false);
+	private final bool outline = new bool(EncryptedString.of("Text Outline"), false);
 	private final number flow = new number(EncryptedString.of("Gradient Speed"), 0, 10, 4, 0.5);
 	private final number spawn = new number(EncryptedString.of("Spawn Delay"), 100, 1200, 420, 10);
 	private final number lifetime = new number(EncryptedString.of("Lifetime"), 800, 6000, 2400, 100);
@@ -73,7 +74,7 @@ public final class WorldLyrics extends Module implements GameRenderListener {
 				EncryptedString.of("Lyrics of yo song showing in the world"),
 				-1,
 				Category.RENDER);
-		addSettings(artColours, flow, spawn, lifetime);
+		addSettings(artColours, outline, flow, spawn, lifetime);
 	}
 
 	@Override
@@ -173,7 +174,11 @@ public final class WorldLyrics extends Module implements GameRenderListener {
 		float scale = modern ? SCALE : SCALE * 4f;
 		Vec3d eye = camera.getCameraPos();
 
-		for (Word word : words) {
+		for (int i = 0; i < words.size(); i++) {
+			Word word = words.get(i);
+
+			float incoming = i + 1 == words.size() ? 0f : Math.clamp((now - words.get(i + 1).born()) / 220f, 0f, 1f);
+			float focus = 1f - 0.55f * incoming * incoming * (3f - 2f * incoming);
 			long age = now - word.born();
 			float born = Math.min(1f, age / 300f);
 			float gone = Math.max(0f, (age / (float) life - 0.6f) / 0.4f);
@@ -189,8 +194,12 @@ public final class WorldLyrics extends Module implements GameRenderListener {
 			event.matrices.scale(scale, modern ? scale : -scale, scale);
 			event.matrices.translate(-width / 2f, 0f, 0f);
 
-			if (modern) WorldFont.draw(font, event.matrices, word.text(), hot, cold, phase, gone, born, GLOW);
-			else WorldFont.vanilla(event.matrices, word.text(), Theme.fade(hot, 1f - gone));
+			if (modern) {
+				WorldFont.draw(font, event.matrices, word.text(), Theme.fade(hot, focus), Theme.fade(cold, focus),
+						phase, gone, born, GLOW, outline.getValue());
+			} else {
+				WorldFont.vanilla(event.matrices, word.text(), Theme.fade(hot, (1f - gone) * focus), outline.getValue());
+			}
 
 			event.matrices.pop();
 		}

@@ -153,14 +153,16 @@ public final class SlotManager implements TickListener {
         if (owner == null || stack.isEmpty()) return;
         if (!isActive(owner)) return;
 
-        if (restore) {
-            resetSwaps(stack.peekLast());
+        if (restore && stack.stream().anyMatch(state -> state.owner == owner && state.restoreOnEnd)) {
+            stack.peek().restoreOnEnd = true;
+            stack.peek().restoreTick = 0;
+            resetSwaps();
             return;
         }
 
         while (!stack.isEmpty()) {
             SwapState state = stack.pop();
-            endState(state, false, true);
+            runEnd(state);
             if (state.owner == owner) {
                 break;
             }
@@ -180,6 +182,11 @@ public final class SlotManager implements TickListener {
             return;
         }
 
+        if (!stack.isEmpty() && mc.player.getInventory().getSelectedSlot() != stack.peek().targetSlot) {
+            while (!stack.isEmpty()) runEnd(stack.pop());
+            return;
+        }
+
         if (mc.currentScreen != null) {
             return;
         }
@@ -192,39 +199,27 @@ public final class SlotManager implements TickListener {
                 break;
             }
 
-            stack.pop();
             if (state.restoreOnEnd) {
-                resetSwaps(state);
-                runEnd(state);
+                resetSwaps();
                 return;
             }
+            stack.pop();
 
-            endState(state, false, false);
+            runEnd(state);
         }
     }
 
-    private static void resetSwaps(SwapState fallbackRoot) {
+    private static void resetSwaps() {
         SwapState root = stack.peekLast();
-        if (root == null) root = fallbackRoot;
-
-        if (root != null && mc.player != null && mc.currentScreen == null) {
-            setInvSlot(root.rootSlot, root.rootInputSimulation);
+        if (root != null && mc.player != null && mc.player.getInventory().getSelectedSlot() == stack.peek().targetSlot) {
+            if (mc.currentScreen != null || mc.player.isUsingItem() || !AntibanbyDaduncs.canSwapSlotNow()
+                    || AntibanbyDaduncs.isSlotPending() || !setInvSlot(root.rootSlot, root.rootInputSimulation)) return;
         }
 
         while (!stack.isEmpty()) {
             SwapState state = stack.pop();
             runEnd(state);
         }
-    }
-
-    private static void endState(SwapState state, boolean restore, boolean forceRestore) {
-        if (state == null) return;
-
-        if (restore && mc.player != null && mc.currentScreen == null && (forceRestore || state.restoreOnEnd)) {
-            setInvSlot(state.rootSlot, state.rootInputSimulation);
-        }
-
-        runEnd(state);
     }
 
     private static void runEnd(SwapState state) {

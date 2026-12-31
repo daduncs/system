@@ -1,0 +1,52 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dlindustries.uk.daduncs.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "ClientConnectionMixin",
+    "ItemStackMixin",
+    "LivingEntityAccessor",
+    "PlayerInteractEntityC2SPacketAccessor",
+    "TeamMixin",
+    "WorldAccessor"
+  ],
+  "client": [
+    "ClientPlayNetworkHandlerMixin",
+    "HeldItemRendererMixin",
+    "CameraMixin",
+    "EntityRenderManagerMixin",
+    "ChatHudMixin",
+    "ChatScreenMixin",
+    "ClientPlayerEntityMixin",
+    "ClientPlayerInteractionManagerAccessor",
+    "ClientPlayerInteractionManagerMixin",
+    "FogRendererMixin",
+    "GameRendererMixin",
+    "HandledScreenMixin",
+    "InventoryDropMixin",
+    "InGameHudMixin",
+    "InputAccessor",
+    "KeyBindingAccessor",
+    "KeyBindingMixin",
+    "RecipeBookWidgetAccessor",
+    "KeyboardInputMixin",
+    "KeyboardMixin",
+    "LabelCommandRendererCommandsMixin",
+    "MinecraftClientAccessor",
+    "MinecraftClientMixin",
+    "MouseMixin",
+    "ParticleManagerAccessor",
+    "PlayerEntityRendererMixin",
+    "OtherClientPlayerEntityAccessor",
+    "RenderLayerAccessor",
+    "ScreenMixin",
+    "SkyRenderingMixin",
+    "TextDisplayEntityMixin",
+    "TextRendererMixin",
+    "WorldRendererMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

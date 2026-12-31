@@ -30,6 +30,7 @@ import dlindustries.uk.daduncs.module.setting.number;
 import dlindustries.uk.daduncs.utils.EncryptedString;
 import dlindustries.uk.daduncs.utils.KeyUtils;
 import dlindustries.uk.daduncs.utils.WorldUtils;
+import dlindustries.uk.daduncs.utils.rotation.SilentRot;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 
@@ -85,6 +86,10 @@ public final class AutoPearlPull extends Module implements TickListener {
 		pull = null;
 	}
 
+	public boolean isBusy() {
+		return pull != null && pull.get();
+	}
+
 	@Override
 	public void onPlayerChanged() {
 		if (pull != null) pull.set(false);
@@ -95,7 +100,10 @@ public final class AutoPearlPull extends Module implements TickListener {
 		if (mc.player == null || mc.world == null) return;
 
 		if (mode.isMode(Mode.Activator)) {
-			if (mc.currentScreen != null) {
+			if (socket != null || pull != null) {
+				stopListening();
+			}
+			if (mc.currentScreen != null || mc.getOverlay() != null || !mc.isWindowFocused()) {
 				wasDown = false;
 				return;
 			}
@@ -107,18 +115,17 @@ public final class AutoPearlPull extends Module implements TickListener {
 			return;
 		}
 
-		if (pull == null || !pull.get())
-			return;
+		var pending = pull;
+		if (pending == null || !pending.get()
+				|| mc.currentScreen != null || mc.getOverlay() != null || !AntibanbyDaduncs.isWindowReady(mc)
+				|| !mc.player.isAlive() || mc.player.isSpectator() || mc.player.isRiding()
+				|| mc.player.isUsingItem() || SilentRot.on() || !AntibanbyDaduncs.canBlockActionNow()) return;
 
-		if (mc.currentScreen != null || mc.player.isUsingItem() || !AntibanbyDaduncs.canBlockActionNow() || AntibanbyDaduncs.isSlotPending())
-			return;
-
-		if (mc.crosshairTarget instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK) {
-			if (WorldUtils.placeBlock(hit, true)) {
-				pull.set(false);
-			}
-		} else {
-			pull.set(false);
+		if (!pending.getAndSet(false)) return;
+		WorldUtils.refreshCrosshairTarget();
+		if (!(mc.crosshairTarget instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK
+				|| WorldUtils.tryUseTargetedBlock(hit) == WorldUtils.BlockUse.DEFERRED) {
+			pending.set(true);
 		}
 	}
 
@@ -130,12 +137,11 @@ public final class AutoPearlPull extends Module implements TickListener {
 			return;
 		}
 
-		// A retiring receiver can only change its own pending request.
 		var pending = new AtomicBoolean();
 		pull = pending;
 		socket = receiver;
 		Thread listener = new Thread(() -> {
-			// One extra byte distinguishes the command from truncated longer datagrams.
+
 			byte[] buffer = new byte[2];
 			while (!receiver.isClosed()) {
 				try {

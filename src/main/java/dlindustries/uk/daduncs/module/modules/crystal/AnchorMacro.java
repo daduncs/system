@@ -23,6 +23,9 @@ package dlindustries.uk.daduncs.module.modules.crystal;
 import dlindustries.uk.daduncs.event.events.ItemUseListener;
 import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
+import dlindustries.uk.daduncs.managers.InputContext;
+import dlindustries.uk.daduncs.mixin.KeyBindingAccessor;
+import dlindustries.uk.daduncs.mixin.MinecraftClientAccessor;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.modules.client.ClickGUI;
@@ -30,9 +33,12 @@ import dlindustries.uk.daduncs.module.setting.bool;
 import dlindustries.uk.daduncs.module.setting.bind;
 import dlindustries.uk.daduncs.module.setting.number;
 import dlindustries.uk.daduncs.utils.*;
+import dlindustries.uk.daduncs.utils.rotation.SilentRot;
 import net.minecraft.block.Blocks;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.item.BlockItem;
+import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.item.ShieldItem;
 import net.minecraft.util.hit.BlockHitResult;
@@ -47,13 +53,11 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
-
 public final class AnchorMacro extends Module implements TickListener, ItemUseListener {
 	private final bool whileUse = new bool(EncryptedString.of("While Use"), true).setDescription(EncryptedString.of("If it should trigger while eating/using shield"));
 	private final bool friendSafe = new bool(EncryptedString.of("Friend Safe"), true)
 			.setDescription(EncryptedString.of("Doesn't anchor next to a friend"));
 	private final bool stopOnKill = new bool(EncryptedString.of("Stop on Kill"), false).setDescription(EncryptedString.of("Doesn't anchor if body nearby"));
-	private final bool clickSimulation = new bool(EncryptedString.of("Click Simulation"), false).setDescription(EncryptedString.of("Records module clicks as simulated input"));
 
 	private final number switchDelay = new number(EncryptedString.of("Switch Delay"), 0, 1000, 70, 10);
 	private final number switchChance = new number(EncryptedString.of("Switch Chance"), 0, 100, 100, 1);
@@ -72,6 +76,9 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 
 	private final bool onlyOwn = new bool(EncryptedString.of("Only Own"), false);
 	private final bool onlyCharge = new bool(EncryptedString.of("Only Charge"), false);
+	private final bool adaptiveSafeAnchor = new bool(EncryptedString.of("Adaptive Safe Anchor"), false)
+			.setDescription(EncryptedString.of("Silently places one extra glowstone before exploding if it can reduce your damage. Favours reliable placements."));
+	private final AnchorCover cover = new AnchorCover();
 
 	private final bind activateKey = new bind(EncryptedString.of("Airplace key hold"), GLFW.GLFW_KEY_UNKNOWN, false)
 			.setDescription(EncryptedString.of("Recommended to set as anchor bind. While key held during normal anchoring will airplace instead."))
@@ -92,19 +99,22 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 	private final Map<BlockPos, Long> airplacedTimestamps = new HashMap<>();
 	private final Set<BlockPos> airplaceDamageWindowCleared = new HashSet<>();
 	private BlockPos lastExplodedPos = null;
+	private boolean suppressedUseKey = false;
+	private boolean manualUseHeld;
+	private int pendingGlowstoneSlot = -1;
 
 	public AnchorMacro() {
 		super(EncryptedString.of("Anchor Macro"),
 				EncryptedString.of("Automatically blows up respawn anchors for you"),
 				-1,
 				Category.CRYSTAL);
-		addSettings(whileUse, friendSafe, stopOnKill, clickSimulation, placeChance, switchDelay, switchChance, glowstoneDelay, glowstoneChance, explodeDelay, explodeChance, explodeSlot, antiDamageTick, onlyOwn, onlyCharge, activateKey);
+		addSettings(whileUse, friendSafe, stopOnKill, placeChance, switchDelay, switchChance, glowstoneDelay, glowstoneChance, explodeDelay, explodeChance, explodeSlot, antiDamageTick, onlyOwn, onlyCharge, activateKey, adaptiveSafeAnchor);
 	}
 
 	private double calculateDelay(number delaySetting) {
 		double delay = delaySetting.getValue();
 		if (ClickGUI.randomisedTiming.getValue()) {
-			int var = ClickGUI.VARIANCE;
+			int var = ClickGUI.variance.getValueInt();
 			if (var > 0) {
 				int offset = (int) (Math.random() * var);
 				delay += offset;
@@ -136,15 +146,62 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 		eventManager.remove(TickListener.class, this);
 		eventManager.remove(ItemUseListener.class, this);
 		clearAnchorPositions();
+		resetSuppressedUseKey();
 		super.onDisable();
 	}
 
 	@Override
 	public void onPlayerChanged() {
 		clearAnchorPositions();
+		resetSuppressedUseKey();
+	}
+
+	private void suppressUseKey() {
+		// Vanilla ignores key-up in Toggle Use mode. In that case we have
+		// nothing to restore from the physical button when it is released.
+		if (mc.options.getUseToggled().getValue()) return;
+		mc.options.useKey.setPressed(false);
+		suppressedUseKey = true;
+	}
+
+	private void resetSuppressedUseKey() {
+		if (suppressedUseKey && mc.options != null && mc.options.useKey != null) {
+			((dlindustries.uk.daduncs.imixin.IKeyBinding) mc.options.useKey).resetPressed();
+			suppressedUseKey = false;
+		}
+	}
+
+	private boolean spearHasPriority() {
+		if (mc.player == null) return false;
+		var main = mc.player.getMainHandStack();
+		return mc.player.getActiveItem().contains(DataComponentTypes.KINETIC_WEAPON)
+				|| main.contains(DataComponentTypes.KINETIC_WEAPON)
+				|| (mc.player.getOffHandStack().contains(DataComponentTypes.KINETIC_WEAPON)
+				&& (main.isEmpty() || (mc.crosshairTarget != null && mc.crosshairTarget.getType() == HitResult.Type.ENTITY)));
+	}
+
+	public boolean isBusy() {
+		if (!isEnabled()) return false;
+		if (SilentRot.isOwnedBy(cover)) return true;
+		return mc != null && mc.player != null
+				&& !spearHasPriority()
+				&& mc.world != null
+				&& mc.currentScreen == null
+				&& mc.getOverlay() == null
+				&& mc.isWindowFocused()
+				&& !mc.player.isSpectator()
+				&& mc.player.isAlive()
+				&& !mc.player.isRiding()
+				&& KeyUtils.isKeyPressed(GLFW.GLFW_MOUSE_BUTTON_RIGHT)
+				&& mc.crosshairTarget instanceof BlockHitResult hit
+				&& (BlockUtils.isBlock(hit.getBlockPos(), Blocks.RESPAWN_ANCHOR)
+						|| (adaptiveSafeAnchor.getValue() && !onlyCharge.getValue() && cover.targetingCover(hit)));
 	}
 
 	private void clearAnchorPositions() {
+		pendingGlowstoneSlot = -1;
+		manualUseHeld = false;
+		cover.reset();
 		ownedAnchors.clear();
 		airplacedAnchors.clear();
 		airplacedTimestamps.clear();
@@ -154,36 +211,164 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 
 	@Override
 	public void onTick() {
-		if (mc.player == null || mc.world == null || mc.currentScreen != null)
+		pendingGlowstoneSlot = -1;
+		cover.beginTick();
+		if (mc.player == null || mc.world == null || mc.currentScreen != null
+				|| mc.getOverlay() != null || !mc.isWindowFocused() || mc.player.isRiding()) {
+			manualUseHeld = false;
+			cover.reset();
+			resetSuppressedUseKey();
 			return;
+		}
 
-		if (mc.player.isUsingItem())
-			return;
+		boolean protect = adaptiveSafeAnchor.getValue() && !onlyCharge.getValue();
+		boolean rightHeld = KeyUtils.isKeyPressed(GLFW.GLFW_MOUSE_BUTTON_RIGHT);
+		if (!rightHeld) manualUseHeld = false;
+		if (!protect || !rightHeld) cover.reset();
 
-		if (((mc.player.getMainHandStack().getItem().getComponents().contains(DataComponentTypes.FOOD) || mc.player.getMainHandStack().getItem() instanceof ShieldItem || mc.player.getOffHandStack().getItem() instanceof ShieldItem || mc.player.getOffHandStack().getItem().getComponents().contains(DataComponentTypes.FOOD)) && GLFW.glfwGetMouseButton(mc.getWindow().getHandle(), GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS) && whileUse.getValue())
+		if (mc.player.isSpectator() || !mc.player.isAlive() || mc.player.isDead()) {
+			clearAnchorPositions();
+			resetSuppressedUseKey();
 			return;
+		}
 
-		if(stopOnKill.getValue() && WorldUtils.isDeadBodyNearby())
+		if (spearHasPriority()) {
+			cover.reset();
+			resetSuppressedUseKey();
 			return;
+		}
 
-		if (friendSafe.getValue() && friendNear())
+		if (SilentRot.on()) {
+			resetSuppressedUseKey();
 			return;
+		}
+
+		boolean holdingFoodOrShield = mc.player.getMainHandStack().contains(DataComponentTypes.FOOD)
+				|| mc.player.getMainHandStack().getItem() instanceof ShieldItem
+				|| mc.player.getOffHandStack().getItem() instanceof ShieldItem
+				|| mc.player.getOffHandStack().contains(DataComponentTypes.FOOD);
+		// With While Use off, protect the item a number key will select
+		// before Use, even if the current slot could charge this anchor.
+		if (!whileUse.getValue() && rightHeld && !holdingFoodOrShield) {
+			int slot = InputContext.queuedHotbarSlot();
+			if (slot >= 0) {
+				var chosen = mc.player.getInventory().getStack(slot);
+				holdingFoodOrShield = chosen.contains(DataComponentTypes.FOOD) || chosen.getItem() instanceof ShieldItem;
+			}
+		}
+		// A target crossing the crosshair must not interrupt a use already in
+		// progress (bow, spyglass, drink, etc.). Keep the hold through consumption.
+		if (rightHeld && (holdingFoodOrShield || mc.player.isUsingItem())) manualUseHeld = true;
+		if (!whileUse.getValue() && (mc.player.isUsingItem()
+				|| (holdingFoodOrShield && mc.isWindowFocused() && KeyUtils.isKeyPressed(GLFW.GLFW_MOUSE_BUTTON_RIGHT)))) {
+			resetSuppressedUseKey();
+			return;
+		}
+
+		if (stopOnKill.getValue() && WorldUtils.isDeadBodyNearby()) {
+			resetSuppressedUseKey();
+			return;
+		}
+
+		WorldUtils.refreshCrosshairTarget();
+
+		if (protect && cover.followIfObscured(this::tickTarget)) return;
+		// Wait for a player's explicit glowstone selection before searching
+		// the hotbar or spending a different stack on the same tick.
+		if (rightHeld && mc.crosshairTarget instanceof BlockHitResult hit
+				&& BlockUtils.isAnchorNotCharged(hit.getBlockPos())) {
+			int slot = InputContext.queuedHotbarSlot();
+			var inventory = mc.player.getInventory();
+			if (slot >= 0 && slot != inventory.getSelectedSlot()
+					&& inventory.getStack(slot).isOf(Items.GLOWSTONE)) {
+				pendingGlowstoneSlot = slot;
+				return;
+			}
+		}
+		tickTarget();
+	}
+
+	public void onHotbarSelected(int slot) {
+		if (slot != pendingGlowstoneSlot) return;
+		pendingGlowstoneSlot = -1;
+		if (!SilentRot.on() && mc.player.getMainHandStack().isOf(Items.GLOWSTONE)
+				&& mc.crosshairTarget instanceof BlockHitResult hit
+				&& BlockUtils.isAnchorNotCharged(hit.getBlockPos())) tickTarget();
+	}
+
+	private boolean shouldKeepHeldUse() {
+		if (mc.player.isUsingItem()) return true;
+		// This macro may have cleared the binding before a wheel or number
+		// change. Only restore it while the actual Use binding is held.
+		var use = mc.options.useKey;
+		if (!use.isPressed() && !(suppressedUseKey
+				&& ((dlindustries.uk.daduncs.imixin.IKeyBinding) use).isActuallyPressed())) return false;
+
+		// Vanilla clears the active item between two bites. Leave the key
+		// down for its retry, but keep a block placement under macro control.
+		int slot = InputContext.queuedHotbarSlot();
+		var main = slot >= 0 ? mc.player.getInventory().getStack(slot) : mc.player.getMainHandStack();
+		if (main.getItem() instanceof BlockItem) return false;
+		return needsHeldUse(main) || needsHeldUse(mc.player.getOffHandStack());
+	}
+
+	private boolean needsHeldUse(ItemStack stack) {
+		// A throw finishes immediately. Minecraft still checks the held
+		// binding for the next throw when its normal cooldown expires.
+		return stack.getMaxUseTime(mc.player) > 0
+				|| stack.isOf(Items.SNOWBALL) || stack.isOf(Items.EXPERIENCE_BOTTLE);
+	}
+
+	private boolean useAnchor(BlockHitResult hit) {
+		if (!WorldUtils.useTargetedBlock(hit)) return false;
+
+		// The macro already ran one use. Clearing the held flag alone
+		// leaves the original click queued for vanilla to run again.
+		var use = mc.options.useKey;
+		var bound = ((KeyBindingAccessor) use).getBoundKey();
+		if (bound.getCategory() == net.minecraft.client.util.InputUtil.Type.MOUSE
+				&& bound.getCode() == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
+			use.wasPressed();
+		}
+		return true;
+	}
+
+	private void tickTarget() {
+		if (friendSafe.getValue() && friendNear()) {
+			resetSuppressedUseKey();
+			return;
+		}
 
 		int randomInt = MathUtils.randomInt(1, 100);
 
 		if (KeyUtils.isKeyPressed(GLFW.GLFW_MOUSE_BUTTON_RIGHT)) {
 			if (mc.crosshairTarget instanceof net.minecraft.util.hit.EntityHitResult) {
-				mc.options.useKey.setPressed(false);
+				// An entity can interrupt an anchor sequence, but cannot start one.
+				// Leave ordinary held Use (including its vanilla retries) untouched.
+				if (manualUseHeld) {
+					resetSuppressedUseKey();
+				} else if (suppressedUseKey) {
+					mc.options.useKey.setPressed(false);
+				}
 				return;
 			}
 
 			if (mc.crosshairTarget instanceof BlockHitResult hit) {
 				BlockPos targetPos = hit.getBlockPos();
+				cover.track(targetPos);
+
+				// Don't interrupt a manual hold if there's no way to charge.
+				if (BlockUtils.isAnchorNotCharged(targetPos) && shouldKeepHeldUse()
+						&& !InventoryUtils.hasItemInHotbar(item -> item == Items.GLOWSTONE)) {
+					cover.reset();
+					resetSuppressedUseKey();
+					return;
+				}
 
 				if (lastExplodedPos != null) {
 					if ((targetPos.equals(lastExplodedPos.down()) && hit.getSide() == Direction.UP) || targetPos.equals(lastExplodedPos)) {
 						if (BlockUtils.isBlock(lastExplodedPos, Blocks.RESPAWN_ANCHOR) || airplacedAnchors.contains(lastExplodedPos)) {
-							mc.options.useKey.setPressed(false);
+							suppressUseKey();
 							if (!BlockUtils.isBlock(targetPos, Blocks.RESPAWN_ANCHOR)) {
 								return;
 							}
@@ -196,17 +381,24 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 						boolean isOwned = ownedAnchors.contains(targetPos);
 						boolean isLastExploded = (lastExplodedPos != null && targetPos.equals(lastExplodedPos));
 						if (!isOwned && !isLastExploded) {
+							resetSuppressedUseKey();
 							return;
 						}
 					}
 
-					mc.options.useKey.setPressed(false);
+					suppressUseKey();
 
 					if (AntibanbyDaduncs.isActionSent() || AntibanbyDaduncs.isSlotPending()) {
 						return;
 					}
 
 					if (BlockUtils.isAnchorNotCharged(targetPos)) {
+						cover.reset();
+						// Vanilla starts mining before Use. Defer the slot change
+						// as well as the charge while the player is mining.
+						if (mc.interactionManager == null || mc.interactionManager.isBreakingBlock()
+								|| (InputContext.hasQueuedAttack() && !mc.player.isUsingItem()
+								&& ((MinecraftClientAccessor) mc).getAttackCooldown() <= 0)) return;
 						randomInt = MathUtils.randomInt(1, 100);
 
 						if (randomInt <= placeChance.getValueInt()) {
@@ -221,10 +413,6 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 									if (InventoryUtils.selectItemFromHotbar(Items.GLOWSTONE)) {
 										switchTimer.reset();
 										switchTargetDelay = calculateDelay(switchDelay);
-										dlindustries.uk.daduncs.managers.Recorder tm = dlindustries.uk.daduncs.managers.Recorder.getInstance();
-										if (tm != null) {
-											tm.recordModuleEvent("AnchorMacro", "SWITCH_GLOWSTONE", "Selecting GLOWSTONE from hotbar", null);
-										}
 									}
 								}
 							}
@@ -241,17 +429,10 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 								randomInt = MathUtils.randomInt(1, 100);
 
 								if(randomInt <= glowstoneChance.getValueInt()) {
-									if (WorldUtils.placeBlock(hit, true)) {
+									if (useAnchor(hit)) {
 										glowstoneTimer.reset();
 										glowstoneTargetDelay = calculateDelay(glowstoneDelay);
 
-										if (clickSimulation.getValue())
-											MouseSimulation.mouseClick(GLFW.GLFW_MOUSE_BUTTON_RIGHT);
-
-										dlindustries.uk.daduncs.managers.Recorder tm = dlindustries.uk.daduncs.managers.Recorder.getInstance();
-										if (tm != null) {
-											tm.recordModuleEvent("AnchorMacro", "PLACE_GLOWSTONE", "Placing glowstone at " + hit.getBlockPos().toShortString(), null);
-										}
 									}
 									return;
 								}
@@ -262,11 +443,14 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 					if (BlockUtils.isAnchorCharged(targetPos)) {
 						int configuredSlot = explodeSlot.getValueInt() - 1;
 
-						boolean isAirplaced = airplacedAnchors.contains(targetPos) || isFloatingInAir(targetPos);
+						boolean isAirplaced = airplacedAnchors.contains(targetPos) || cover.wasFloating(targetPos) || isFloatingInAir(targetPos);
 						boolean activateHeld = (activateKey.getKey() != -1 && KeyUtils.isKeyPressed(activateKey.getKey()));
 						int targetSlot = configuredSlot;
 
-						DoubleAnchor doubleAnchor = dlindustries.uk.daduncs.System.INSTANCE.getModuleManager().getModule(DoubleAnchor.class);
+						DoubleAnchor doubleAnchor = dlindustries.uk.daduncs.System.INSTANCE != null
+								&& dlindustries.uk.daduncs.System.INSTANCE.getModuleManager() != null
+								? dlindustries.uk.daduncs.System.INSTANCE.getModuleManager().getModule(DoubleAnchor.class)
+								: null;
 						boolean doubleAnchorEnabled = doubleAnchor != null && doubleAnchor.isEnabled();
 
 						if (activateHeld && doubleAnchorEnabled && !isAirplaced) {
@@ -282,6 +466,9 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 							}
 						}
 
+						if (adaptiveSafeAnchor.getValue() && !onlyCharge.getValue()
+								&& tryProtect(hit, targetSlot, isAirplaced, randomInt)) return;
+
 						if (mc.player.getInventory().getSelectedSlot() != targetSlot) {
 							if (!switchTimer.hasReached(switchTargetDelay) || !AntibanbyDaduncs.canSwapSlotNow()) {
 								return;
@@ -291,10 +478,6 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 								if (InventoryUtils.setInvSlot(targetSlot)) {
 									switchTimer.reset();
 									switchTargetDelay = calculateDelay(switchDelay);
-									dlindustries.uk.daduncs.managers.Recorder tm = dlindustries.uk.daduncs.managers.Recorder.getInstance();
-									if (tm != null) {
-										tm.recordModuleEvent("AnchorMacro", "SWITCH_EXPLODE_SLOT", "Setting selectedSlot to " + targetSlot + " (current=" + mc.player.getInventory().getSelectedSlot() + ")", null);
-									}
 								}
 							}
 						}
@@ -316,13 +499,9 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 
 							if(randomInt <= explodeChance.getValueInt()) {
 								if (!onlyCharge.getValue()) {
-									dlindustries.uk.daduncs.managers.Recorder tm = dlindustries.uk.daduncs.managers.Recorder.getInstance();
 									boolean shouldAirplace = activateHeld && doubleAnchorEnabled && !isAirplaced && mc.player.getMainHandStack().isOf(Items.RESPAWN_ANCHOR);
 
 									if (shouldAirplace) {
-										if (tm != null) {
-											tm.recordModuleEvent("AnchorMacro", "AIRPLACE_DOUBLE_ANCHOR", "DoubleAnchor.doAirplace at " + hit.getBlockPos().toShortString(), null);
-										}
 										if (DoubleAnchor.doAirplace(hit)) {
 											explodeTimer.reset();
 											explodeTargetDelay = calculateDelay(explodeDelay);
@@ -333,14 +512,9 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 											airplaceDamageWindowCleared.remove(targetPos);
 										}
 									} else {
-										if (tm != null) {
-											tm.recordModuleEvent("AnchorMacro", "EXPLODE_ANCHOR", "WorldUtils.placeBlock at " + hit.getBlockPos().toShortString() + " with slot=" + targetSlot, null);
-										}
-										if (WorldUtils.placeBlock(hit, true)) {
+										if (useAnchor(hit)) {
 											explodeTimer.reset();
 											explodeTargetDelay = calculateDelay(explodeDelay);
-											if (clickSimulation.getValue() && !isAirplaced)
-												MouseSimulation.mouseClick(GLFW.GLFW_MOUSE_BUTTON_RIGHT);
 											lastExplodedPos = targetPos;
 											ownedAnchors.remove(targetPos);
 											airplacedAnchors.remove(targetPos);
@@ -352,34 +526,47 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 							}
 						}
 					}
+				} else {
+					resetSuppressedUseKey();
 				}
+			} else {
+				resetSuppressedUseKey();
 			}
+		} else {
+			resetSuppressedUseKey();
 		}
 	}
 
-	public java.util.Map<String, Object> recorder() {
-		java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
-		map.put("switchTimerElapsedMs", switchTimer.getElapsedTime());
-		map.put("switchTargetDelay", switchTargetDelay);
-		map.put("glowstoneTimerElapsedMs", glowstoneTimer.getElapsedTime());
-		map.put("glowstoneTargetDelay", glowstoneTargetDelay);
-		map.put("explodeTimerElapsedMs", explodeTimer.getElapsedTime());
-		map.put("explodeTargetDelay", explodeTargetDelay);
-		map.put("explodeSlotSetting", explodeSlot.getValueInt());
-		map.put("antiDamageTick", antiDamageTick.getValue());
-		map.put("hurtTimeThreshold", HURT_TIME_THRESHOLD);
-		map.put("onlyOwn", onlyOwn.getValue());
-		map.put("onlyCharge", onlyCharge.getValue());
-		map.put("ownedAnchorsCount", ownedAnchors.size());
-		map.put("airplacedAnchorsCount", airplacedAnchors.size());
-		map.put("airplacedTimestampsCount", airplacedTimestamps.size());
-		map.put("airplaceDamageWindowClearedCount", airplaceDamageWindowCleared.size());
-		map.put("lastExplodedPos", lastExplodedPos != null ? lastExplodedPos.toShortString() : "null");
-		return map;
+	private boolean tryProtect(BlockHitResult hit, int targetSlot, boolean floating, int roll) {
+		if (cover.attempted(hit.getBlockPos()) || mc.interactionManager == null || mc.interactionManager.isBreakingBlock()
+				|| mc.player.getInventory().getStack(targetSlot).isOf(Items.GLOWSTONE)
+				|| mc.player.getOffHandStack().isOf(Items.GLOWSTONE)
+				|| !InventoryUtils.hasItemInHotbar(item -> item == Items.GLOWSTONE)
+				|| !AntibanbyDaduncs.canStartItemUseNow() || explodeChance.getValueInt() == 0
+				|| glowstoneChance.getValueInt() == 0 || placeChance.getValueInt() == 0) return false;
+
+		AnchorCover.Plan plan = cover.find(hit);
+		if (plan == null) return false;
+		if (!mc.player.getMainHandStack().isOf(Items.GLOWSTONE)) {
+			if (roll > switchChance.getValueInt()) return false;
+			if (!switchTimer.hasReached(switchTargetDelay) || !AntibanbyDaduncs.canSwapSlotNow()) return true;
+			if (!InventoryUtils.selectItemFromHotbar(Items.GLOWSTONE)) return false;
+			switchTimer.reset();
+			switchTargetDelay = calculateDelay(switchDelay);
+		}
+		if (!glowstoneTimer.hasReached(glowstoneTargetDelay)) return true;
+		if (MathUtils.randomInt(1, 100) > placeChance.getValueInt()
+				|| MathUtils.randomInt(1, 100) > glowstoneChance.getValueInt()) return false;
+		if (cover.place(hit.getBlockPos(), plan, floating)) {
+			glowstoneTimer.reset();
+			glowstoneTargetDelay = calculateDelay(glowstoneDelay);
+		}
+		return true;
 	}
 
 	@Override
 	public void onItemUse(ItemUseEvent event) {
+		if (dlindustries.uk.daduncs.managers.InputContext.isModuleUse()) return;
 		if (mc.crosshairTarget instanceof BlockHitResult hitResult && hitResult.getType() == HitResult.Type.BLOCK) {
 			BlockPos pos = hitResult.getBlockPos();
 
@@ -409,7 +596,9 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 	}
 
 	private boolean friendNear() {
-		if (mc.crosshairTarget == null || mc.world == null)
+		if (mc.crosshairTarget == null || mc.world == null
+				|| dlindustries.uk.daduncs.System.INSTANCE == null
+				|| dlindustries.uk.daduncs.System.INSTANCE.getFriendManager() == null)
 			return false;
 
 		for (net.minecraft.entity.player.PlayerEntity player : mc.world.getPlayers()) {
@@ -434,6 +623,9 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 
 	private PlayerEntity getTargetEnemy(BlockPos anchorPos) {
 		if (mc.world == null) return null;
+		var friendManager = dlindustries.uk.daduncs.System.INSTANCE != null
+				? dlindustries.uk.daduncs.System.INSTANCE.getFriendManager()
+				: null;
 		Vec3d anchorCenter = anchorPos.toCenterPos();
 		PlayerEntity bestTarget = null;
 		double bestDistSq = Double.MAX_VALUE;
@@ -441,7 +633,7 @@ public final class AnchorMacro extends Module implements TickListener, ItemUseLi
 		for (PlayerEntity player : mc.world.getPlayers()) {
 			if (player == mc.player || !player.isAlive()) continue;
 			if (player.isCreative() || player.isSpectator()) continue;
-			if (dlindustries.uk.daduncs.System.INSTANCE.getFriendManager().isFriend(player)) continue;
+			if (friendManager != null && friendManager.isFriend(player)) continue;
 
 			double distSq = player.squaredDistanceTo(anchorCenter);
 			if (distSq <= 36.0) {

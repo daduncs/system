@@ -20,10 +20,15 @@
 
 package dlindustries.uk.daduncs.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dlindustries.uk.daduncs.module.modules.render.Nametags;
 import dlindustries.uk.daduncs.utils.rotation.SilentRot;
+import net.minecraft.client.render.command.OrderedRenderCommandQueue;
 import net.minecraft.client.render.entity.PlayerEntityRenderer;
 import net.minecraft.client.render.entity.state.PlayerEntityRenderState;
+import net.minecraft.client.render.state.CameraRenderState;
+import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.entity.PlayerLikeEntity;
 import net.minecraft.util.math.MathHelper;
 import org.spongepowered.asm.mixin.Mixin;
@@ -49,5 +54,30 @@ public class PlayerEntityRendererMixin {
 		state.bodyYaw = SilentRot.yaw();
 		state.relativeHeadYaw = 0f;
 		state.pitch = MathHelper.clamp(SilentRot.pitch(), -90f, 90f);
+	}
+
+	@Inject(
+			method = "renderLabelIfPresent(Lnet/minecraft/client/render/entity/state/PlayerEntityRenderState;Lnet/minecraft/client/util/math/MatrixStack;Lnet/minecraft/client/render/command/OrderedRenderCommandQueue;Lnet/minecraft/client/render/state/CameraRenderState;)V",
+			at = @At("HEAD")
+	)
+	private void beginVanillaNametag(PlayerEntityRenderState state, MatrixStack matrices, OrderedRenderCommandQueue queue, CameraRenderState cameraState, CallbackInfo ci) {
+		Nametags.beginVanillaLabel();
+	}
+
+	@Inject(
+			method = "renderLabelIfPresent(Lnet/minecraft/client/render/entity/state/PlayerEntityRenderState;Lnet/minecraft/client/util/math/MatrixStack;Lnet/minecraft/client/render/command/OrderedRenderCommandQueue;Lnet/minecraft/client/render/state/CameraRenderState;)V",
+			at = @At("RETURN")
+	)
+	private void endVanillaNametag(PlayerEntityRenderState state, MatrixStack matrices, OrderedRenderCommandQueue queue, CameraRenderState cameraState, CallbackInfo ci) {
+		Nametags.endVanillaLabel();
+	}
+
+	@WrapOperation(
+			method = "renderLabelIfPresent(Lnet/minecraft/client/render/entity/state/PlayerEntityRenderState;Lnet/minecraft/client/util/math/MatrixStack;Lnet/minecraft/client/render/command/OrderedRenderCommandQueue;Lnet/minecraft/client/render/state/CameraRenderState;)V",
+			at = @At(value = "INVOKE", target = "Lnet/minecraft/client/util/math/MatrixStack;translate(FFF)V")
+	)
+	private void scaleVanillaLabelSpacing(MatrixStack matrices, float x, float y, float z, Operation<Void> original) {
+		float scale = Nametags.activeVanillaScale();
+		original.call(matrices, x, scale != 1f ? y * scale : y, z);
 	}
 }

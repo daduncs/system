@@ -48,7 +48,7 @@ public final class MusicHud extends Module implements HudListener {
 	private static final int MAX_W = 290;
 	private static final int HEIGHT = 66;
 	private static final int ART = 56;
-	private static final int BAR = 7;
+	private static final int BAR = 4;
 	private static final int TORN = 1000;
 	private static final int GAP = 4;
 	private static final int WORDS = 26;
@@ -144,7 +144,7 @@ public final class MusicHud extends Module implements HudListener {
 
 		HudEditor.push(context, size.getValueFloat() / 100f, x, y);
 
-		String title = track.empty() ? "nothing playing" : track.title();
+		String title = track.empty() ? "Nothing playing" : track.title();
 		String artist = track.empty() ? "" : track.artist();
 
 		int elapsed = media.elapsed();
@@ -166,7 +166,7 @@ public final class MusicHud extends Module implements HudListener {
 		LyricsManager singer = System.INSTANCE.getLyricsManager();
 		singer.follow(track);
 
-		LyricsManager.Line line = lyrics.getValue() ? singer.showing(elapsed) : null;
+		LyricsManager.Line line = !track.empty() && lyrics.getValue() ? singer.showing(elapsed) : null;
 
 		opened.to(line != null ? 1f : 0f);
 		opened.update(delta);
@@ -184,6 +184,25 @@ public final class MusicHud extends Module implements HudListener {
 		if (detached)
 			glass(context, x + torn, y, ART + 10, HEIGHT, fade);
 
+		if (track.empty()) {
+			int cx = x + torn + 5 + ART / 2;
+			int cy = y + HEIGHT / 2;
+			int ink = Theme.fade(Theme.lerp(Theme.accent, Theme.text, 0.6f), fade);
+			Render2D.drawRoundRect(context, x + torn + 5, y + 5, ART, ART, 9, Theme.fade(Theme.lerp(Theme.cardSolid, Theme.accent, 0.23f), fade));
+			Render2D.drawLine(context, new float[]{cx - 5, cy + 6, cx - 5, cy - 8, cx + 8, cy - 11, cx + 8, cy + 3},
+					new float[]{1.35f, 1.35f, 1.35f, 1.35f}, ink);
+			Render2D.drawLine(context, new float[]{cx - 5, cy - 5, cx + 8, cy - 8}, new float[]{1, 1}, ink);
+			Render2D.drawCircle(context, cx - 8, cy + 6, 4.2f, ink);
+			Render2D.drawCircle(context, cx + 5, cy + 3, 4.2f, ink);
+			TextRenderer.drawTiny("Music HUD", context, x + column, y + 24, ink);
+			TextRenderer.drawSmallBold(fit(title, wide - column - 7, TextRenderer::smallBoldWidth), context, x + column, y + 37, Theme.fade(Theme.text, fade));
+			bar.snap(0f);
+			int edge = Math.min(x, x + torn);
+			HudEditor.bounds(this, edge, y, x + wide - edge, height);
+			HudEditor.pop(context);
+			return;
+		}
+
 		Identifier cover = media.getCover();
 		if (cover != null)
 			Render2D.drawRoundImage(context, x + torn + 5, y + 5, ART, ART, 9f, cover, Theme.fade(0xFFFFFFFF, fade));
@@ -197,8 +216,7 @@ public final class MusicHud extends Module implements HudListener {
 		TextRenderer.drawTiny(EncryptedString.of("now playing"), context, left, y + 13, Theme.fade(Theme.muted, fade));
 		TextRenderer.drawSmallBold(fit(title, span, TextRenderer::smallBoldWidth), context, left, y + 22,
 				Theme.fade(Theme.text, fade));
-		TextRenderer.drawSmall(fit(artist, span, TextRenderer::smallWidth), context, left, y + 33,
-				Theme.fade(Theme.muted, fade));
+		TextRenderer.drawSmall(fit(artist, span, TextRenderer::smallWidth), context, left, y + 33, Theme.fade(0xFFB8B7C4, fade));
 
 		bar.to(length > 0 ? (float) elapsed / length : 0f);
 		bar.update(delta);
@@ -206,21 +224,21 @@ public final class MusicHud extends Module implements HudListener {
 		float done = span * Math.min(1f, bar.get());
 		float round = BAR / 2f;
 
-		Render2D.drawRoundRect(context, left, y + 44, span, BAR, round, Theme.fade(Theme.off, fade));
+		Render2D.drawRoundRect(context, left, y + 45.5f, span, BAR, round, Theme.fade(0x38FFFFFF, fade));
 
 		if (done > 0.5f) {
 			if (barGradient.getValue())
-				Render2D.drawGradientRect(context, left, y + 44, Math.max(done, BAR), BAR, round, Theme.fade(Theme.flow(from(), to(), 0f), fade),
+				Render2D.drawGradientRect(context, left, y + 45.5f, Math.max(done, BAR), BAR, round, Theme.fade(Theme.flow(from(), to(), 0f), fade),
 						Theme.fade(Theme.flow(from(), to(), Math.min(1f, bar.get())), fade));
-			else Render2D.drawRoundRect(context, left, y + 44, Math.max(done, BAR), BAR, round, Theme.fade(from(), fade));
+			else Render2D.drawRoundRect(context, left, y + 45.5f, Math.max(done, BAR), BAR, round, Theme.fade(from(), fade));
 		}
 
 		String from = clock(elapsed);
 		String rest = length > 0 ? "-" + clock(length - elapsed) : "";
 		int foot = y + 5 + ART + 4 - TextRenderer.tinyHeight();
 
-		TextRenderer.drawTiny(from, context, left, foot, Theme.fade(Theme.muted, fade));
-		TextRenderer.drawTiny(rest, context, right - TextRenderer.tinyWidth(rest), foot, Theme.fade(Theme.muted, fade));
+		TextRenderer.drawTiny(from, context, left, foot, Theme.fade(0xFFD1CFDA, fade));
+		TextRenderer.drawTiny(rest, context, right - TextRenderer.tinyWidth(rest), foot, Theme.fade(0xFFD1CFDA, fade));
 
 		int edge = Math.min(x, x + torn);
 		int wordsX = (detached ? edge : x) + 9;

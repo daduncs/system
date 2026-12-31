@@ -32,6 +32,7 @@ import dlindustries.uk.daduncs.render.Render2D;
 import dlindustries.uk.daduncs.utils.Sounds;
 import dlindustries.uk.daduncs.utils.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
+import net.minecraft.util.Identifier;
 import net.minecraft.client.gui.screen.pack.PackScreen;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.glfw.GLFWNativeWin32;
@@ -44,6 +45,7 @@ import static dlindustries.uk.daduncs.System.mc;
 public final class ConfigDrop {
 
     private static final float INSET = 8f;
+    private static final Identifier DOWNLOAD = Identifier.of("system", "textures/gui/download.png");
     private static final float RADIUS = 8f;
     private static final float START_SCALE = 0.85f;
     private static final long MESSAGE_MS = 1200L;
@@ -121,7 +123,14 @@ public final class ConfigDrop {
         Render2D.drawBlurRoundRect(context, (screenWidth - width) / 2f, (screenHeight - height) / 2f, width, height,
                 RADIUS, 1f, Theme.BLUR * alpha, Theme.fade(Theme.card, 0.6f), alpha);
 
-        String text = showMessage ? message : "drop to load config";
+        String text = showMessage ? message : "Drop to load config";
+        if (!showMessage) {
+            Render2D.drawRoundOutline(context, (screenWidth - width) / 2f + 1, (screenHeight - height) / 2f + 1,
+                    width - 2, height - 2, RADIUS, 1.1f, Theme.fade(Theme.text, alpha * 0.65f));
+            Render2D.drawRoundImage(context, screenWidth / 2f - 12, screenHeight / 2f - 44, 24, 24, 0, DOWNLOAD, Theme.fade(Theme.text, alpha));
+            String formats = ".json  or  .txt";
+            TextRenderer.drawButton(formats, context, (screenWidth - TextRenderer.buttonWidth(formats)) / 2f, screenHeight / 2f + 24, Theme.fade(Theme.text, alpha));
+        }
         int colour = showMessage && failed ? RED : Theme.text;
         float textX = screenWidth / 2f - TextRenderer.headlineWidth(text) / 2f;
 

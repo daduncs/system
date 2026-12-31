@@ -22,12 +22,14 @@ package dlindustries.uk.daduncs.module.modules.crystal;
 
 import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
+import dlindustries.uk.daduncs.managers.LowPriorityCoordinator;
 import dlindustries.uk.daduncs.mixin.HandledScreenMixin;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.modules.client.ClickGUI;
 import dlindustries.uk.daduncs.module.setting.bool;
 import dlindustries.uk.daduncs.module.setting.number;
+import dlindustries.uk.daduncs.module.setting.range;
 import dlindustries.uk.daduncs.utils.EncryptedString;
 import dlindustries.uk.daduncs.utils.InventoryUtils;
 import dlindustries.uk.daduncs.utils.TimerUtils;
@@ -35,7 +37,6 @@ import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.screen.slot.Slot;
-import net.minecraft.screen.slot.SlotActionType;
 
 import java.util.Random;
 
@@ -45,14 +46,19 @@ public final class HoverTotem extends Module implements TickListener {
 			.setDescription(EncryptedString.of("Puts a totem in your hotbar as well, if enabled (Setting below will work if this is enabled)"));
 	private final number slot = new number(EncryptedString.of("Totem Slot"), 1, 9, 1, 1)
 			.setDescription(EncryptedString.of("Your preferred totem slot"));
-	private final bool autoSwitch = new bool(EncryptedString.of("Auto Switch"), false)
-			.setDescription(EncryptedString.of("Switches to totem slot when going inside the inventory"));
+	private final bool autoSwitch = new bool(EncryptedString.of("Auto Switch"), true)
+			.setDescription(EncryptedString.of("Switches to the totem slot before opening inventory."));
+	private final range switchDelay = new range(EncryptedString.of("Switch Delay"), 1, 50, 1, 1, 4)
+			.setDescription(EncryptedString.of("Delay in milliseconds before switching to the totem slot"))
+			.setVisibility(autoSwitch::getValue);
+	private final TotemSlotSwitch slotSwitch = new TotemSlotSwitch(slot, switchDelay);
 
 	private final TimerUtils actionTimer = new TimerUtils();
 	private final Random random = new Random();
 
 	private int lastHoveredSlot = -1;
 	private int lastSwappedSlot = -1;
+	private int sprintStopTick = -1;
 	private long targetHoverDelayMs = 0L;
 
 	public HoverTotem() {
@@ -60,12 +66,14 @@ public final class HoverTotem extends Module implements TickListener {
 				EncryptedString.of("Equips a totem in your totem and offhand slots if a totem is hovered"),
 				-1,
 				Category.CRYSTAL);
-		addSettings(delay, hotbar, slot, autoSwitch);
+		autoSwitch.setOnChange(enabled -> slotSwitch.reset());
+		addSettings(delay, hotbar, slot, autoSwitch, switchDelay);
 	}
 
 	@Override
 	public void onEnable() {
-		eventManager.add(TickListener.class, this);
+		TotemSlotSwitch.disableConflicts(this);
+		eventManager.add(TickListener.class, this, Integer.MAX_VALUE - 2);
 		resetState();
 		super.onEnable();
 	}
@@ -78,23 +86,40 @@ public final class HoverTotem extends Module implements TickListener {
 	}
 
 	@Override
+	public void onPlayerChanged() {
+		resetState();
+	}
+
+	public void onInventoryQueued() {
+		if (isEnabled() && autoSwitch.getValue()) slotSwitch.onInventoryQueued();
+	}
+
+	public boolean deferInventoryScreen(net.minecraft.client.gui.screen.Screen screen) {
+		return isEnabled() && autoSwitch.getValue() && slotSwitch.deferInventoryScreen(screen);
+	}
+
+	@Override
 	public void onTick() {
-		if (mc.player == null || mc.world == null) {
+		if (mc.player == null || mc.world == null || !mc.player.isAlive() || mc.player.isSpectator()
+				|| mc.player.isInCreativeMode() || mc.getOverlay() != null || !mc.isWindowFocused()) {
 			resetState();
 			return;
 		}
 
-		if (UtilitySwapper.isSwapping) return;
+		if (UtilitySwapper.isSwapping || LowPriorityCoordinator.isHoverTotemPaused()) return;
 
-		if (autoSwitch.getValue() && InventoryUtils.isPlayerInventoryOpenQueued()) {
-			switchBeforeOpen();
+		if (autoSwitch.getValue() && slotSwitch.tickManual()) return;
+		if (InventoryUtils.isPlayerInventoryOpenQueued()) {
+			if (!AntibanbyDaduncs.hasPendingInventoryKey()) AntibanbyDaduncs.reserveInventoryOpen();
 		}
 
 		processHoverLogic();
 	}
 
 	private void processHoverLogic() {
-		if (mc.player == null || mc.world == null || mc.interactionManager == null) {
+		if (mc.player == null || mc.world == null || mc.interactionManager == null
+				|| !mc.player.isAlive() || mc.player.isSpectator() || mc.player.isInCreativeMode()
+				|| mc.getOverlay() != null || !mc.isWindowFocused()) {
 			resetState();
 			return;
 		}
@@ -106,10 +131,14 @@ public final class HoverTotem extends Module implements TickListener {
 			return;
 		}
 
-		if (UtilitySwapper.isSwapping) return;
+		if (UtilitySwapper.isSwapping || LowPriorityCoordinator.isHoverTotemPaused()) return;
 
 		if (mc.player.isSprinting()) {
 			mc.player.setSprinting(false);
+			sprintStopTick = mc.player.age;
+			return;
+		}
+		if (mc.player.age <= sprintStopTick) {
 			return;
 		}
 
@@ -146,7 +175,7 @@ public final class HoverTotem extends Module implements TickListener {
 			return;
 		}
 
-		if (!AntibanbyDaduncs.canInventoryActionNow() || !inv.getScreenHandler().getCursorStack().isEmpty()) {
+		if (!AntibanbyDaduncs.canClickSlotNow() || !inv.getScreenHandler().getCursorStack().isEmpty()) {
 			return;
 		}
 
@@ -154,13 +183,7 @@ public final class HoverTotem extends Module implements TickListener {
 		boolean needsHotbar = hotbar.getValue() && mc.player.getInventory().getStack(targetHotbar).getItem() != Items.TOTEM_OF_UNDYING;
 		boolean needsOffhand = !mc.player.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING);
 
-		if (needsHotbar) {
-			mc.interactionManager.clickSlot(inv.getScreenHandler().syncId, slotId, targetHotbar, SlotActionType.SWAP, mc.player);
-			lastSwappedSlot = slotId;
-			targetHoverDelayMs = clickDelay();
-			actionTimer.reset();
-		} else if (needsOffhand) {
-			mc.interactionManager.clickSlot(inv.getScreenHandler().syncId, slotId, 40, SlotActionType.SWAP, mc.player);
+		if ((needsHotbar || needsOffhand) && InventoryUtils.swapInventorySlot(inv, slotId, needsHotbar ? targetHotbar : 40)) {
 			lastSwappedSlot = slotId;
 			targetHoverDelayMs = clickDelay();
 			actionTimer.reset();
@@ -173,18 +196,6 @@ public final class HoverTotem extends Module implements TickListener {
 		return pi.forward() || pi.backward() || pi.left() || pi.right() || pi.jump() || pi.sneak() || pi.sprint();
 	}
 
-	private void switchBeforeOpen() {
-		if (mc.player == null || mc.interactionManager == null || mc.currentScreen != null) return;
-		if (!AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()) return;
-		if (mc.player.isSprinting()) {
-			mc.player.setSprinting(false);
-		}
-		int targetSlot = slot.getValueInt() - 1;
-		if (mc.player.getInventory().getSelectedSlot() != targetSlot) {
-			InventoryUtils.setInvSlot(targetSlot);
-		}
-	}
-
 	private long hoverDelay(int hoveredSlotId) {
 		long userDelayMs = delay.getValueLong() * 50L;
 		long baseline = userDelayMs > 0 ? userDelayMs : 35L;
@@ -195,7 +206,7 @@ public final class HoverTotem extends Module implements TickListener {
 		jitter = Math.max(-15L, Math.min(45L, jitter));
 
 		if (ClickGUI.randomisedTiming.getValue()) {
-			double maxVariance = ClickGUI.VARIANCE;
+			double maxVariance = ClickGUI.variance.getValue();
 			jitter += (long) ((random.nextDouble() * 2.0 - 1.0) * (maxVariance * 0.35));
 		}
 
@@ -215,7 +226,7 @@ public final class HoverTotem extends Module implements TickListener {
 		jitter = Math.max(-12L, Math.min(35L, jitter));
 
 		if (ClickGUI.randomisedTiming.getValue()) {
-			double maxVariance = ClickGUI.VARIANCE;
+			double maxVariance = ClickGUI.variance.getValue();
 			jitter += (long) ((random.nextDouble() * 2.0 - 1.0) * (maxVariance * 0.3));
 		}
 
@@ -232,8 +243,10 @@ public final class HoverTotem extends Module implements TickListener {
 	}
 
 	private void resetState() {
+		slotSwitch.reset();
 		lastHoveredSlot = -1;
 		lastSwappedSlot = -1;
+		sprintStopTick = -1;
 		targetHoverDelayMs = 0L;
 		actionTimer.reset();
 	}

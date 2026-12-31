@@ -20,7 +20,12 @@
 
 package dlindustries.uk.daduncs.utils;
 
+import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
 import dlindustries.uk.daduncs.mixin.ClientPlayerInteractionManagerAccessor;
+import net.minecraft.block.ShulkerBoxBlock;
+import net.minecraft.client.gui.screen.ingame.InventoryScreen;
+import net.minecraft.component.type.PotionContentsComponent;
+import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.enchantment.Enchantment;
 import net.minecraft.entity.effect.StatusEffect;
@@ -31,8 +36,10 @@ import net.minecraft.item.*;
 import net.minecraft.registry.Registries;
 import net.minecraft.registry.RegistryKey;
 import net.minecraft.registry.entry.RegistryEntry;
+import net.minecraft.util.Identifier;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 import java.util.function.Predicate;
@@ -41,12 +48,21 @@ import static dlindustries.uk.daduncs.System.mc;
 
 public final class InventoryUtils {
 
+	public static boolean hasActiveMovementInput() {
+		return mc != null && mc.options != null
+				&& (mc.options.forwardKey.isPressed()
+				|| mc.options.backKey.isPressed()
+				|| mc.options.leftKey.isPressed()
+				|| mc.options.rightKey.isPressed()
+				|| mc.options.jumpKey.isPressed()
+				|| mc.options.sneakKey.isPressed());
+	}
+
 	public static boolean isPlayerInventoryOpenQueued() {
 		return canOpenPlayerInventory()
 				&& ((dlindustries.uk.daduncs.mixin.KeyBindingAccessor) mc.options.inventoryKey).getTimesPressed() > 0;
 	}
 
-	/** A survival inventory may only open when it is the screen vanilla would select. */
 	public static boolean canOpenPlayerInventory() {
 		return mc.player != null && mc.player.isAlive() && !mc.player.isSpectator()
 				&& mc.currentScreen == null && mc.getOverlay() == null && mc.isWindowFocused()
@@ -55,15 +71,103 @@ public final class InventoryUtils {
 				&& mc.player.currentScreenHandler == mc.player.playerScreenHandler;
 	}
 
+	public static boolean swapInventorySlot(InventoryScreen screen, int source, int destination) {
+		if (screen == null || mc.currentScreen != screen || mc.player == null || mc.interactionManager == null
+				|| mc.getOverlay() != null || !mc.isWindowFocused() || !mc.player.isAlive()
+				|| mc.player.isSpectator() || mc.player.isInCreativeMode() || mc.player.isUsingItem()
+				|| mc.interactionManager.isBreakingBlock()
+				|| mc.player.currentScreenHandler != screen.getScreenHandler()
+				|| !screen.getScreenHandler().getCursorStack().isEmpty()
+				|| source < 9 || source > 35 || (destination != 40 && (destination < 0 || destination > 8))
+				|| !AntibanbyDaduncs.canClickSlotNow()) return false;
+
+		var inventory = mc.player.getInventory();
+		ItemStack expected = inventory.getStack(source).copy();
+		if (expected.isEmpty() || ItemStack.areEqual(expected, inventory.getStack(destination))) return false;
+		mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, source, destination, SlotActionType.SWAP, mc.player);
+		return ItemStack.areEqual(expected, inventory.getStack(destination));
+	}
+
+	public static boolean swapAnyInventorySlot(InventoryScreen screen, int slotId, int hotbarSlot) {
+		if (screen == null || mc.currentScreen != screen || mc.player == null || mc.interactionManager == null
+				|| mc.getOverlay() != null || !mc.isWindowFocused() || !mc.player.isAlive()
+				|| mc.player.isSpectator() || mc.player.isInCreativeMode() || mc.player.isUsingItem()
+				|| mc.interactionManager.isBreakingBlock()
+				|| mc.player.currentScreenHandler != screen.getScreenHandler()
+				|| !screen.getScreenHandler().getCursorStack().isEmpty()
+				|| slotId < 9 || slotId > 44 || hotbarSlot < 0 || hotbarSlot > 8
+				|| !AntibanbyDaduncs.canClickSlotNow()) return false;
+
+		int sourceInvIndex = slotId >= 36 ? slotId - 36 : slotId;
+		if (sourceInvIndex == hotbarSlot) return false;
+
+		var inventory = mc.player.getInventory();
+		ItemStack sourceBefore = inventory.getStack(sourceInvIndex).copy();
+		ItemStack destBefore = inventory.getStack(hotbarSlot).copy();
+		if (sourceBefore.isEmpty() && destBefore.isEmpty()) return false;
+		if (ItemStack.areEqual(sourceBefore, destBefore)) return false;
+
+		mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, slotId, hotbarSlot, SlotActionType.SWAP, mc.player);
+		return ItemStack.areEqual(sourceBefore, inventory.getStack(hotbarSlot))
+				&& ItemStack.areEqual(destBefore, inventory.getStack(sourceInvIndex));
+	}
+
+	public static boolean isShulkerBox(ItemStack stack) {
+		return stack != null && !stack.isEmpty()
+				&& stack.getItem() instanceof BlockItem blockItem
+				&& blockItem.getBlock() instanceof ShulkerBoxBlock;
+	}
+
+	public static String getBeneficialSplashEffectSignature(ItemStack stack) {
+		if (stack == null || stack.isEmpty() || !(stack.getItem() instanceof SplashPotionItem)) return null;
+		PotionContentsComponent contents = stack.get(DataComponentTypes.POTION_CONTENTS);
+		if (contents == null) return null;
+
+		List<String> effectIds = new ArrayList<>();
+		for (StatusEffectInstance effect : contents.getEffects()) {
+			if (effect == null || effect.getEffectType() == null || effect.getEffectType().value() == null) {
+				return null;
+			}
+			if (!effect.getEffectType().value().isBeneficial()) {
+				return null;
+			}
+			Identifier id = Registries.STATUS_EFFECT.getId(effect.getEffectType().value());
+			if (id == null) return null;
+			effectIds.add(id.toString());
+		}
+
+		if (effectIds.isEmpty()) return null;
+		Collections.sort(effectIds);
+		return String.join("+", effectIds);
+	}
+
+	public static String getPotionEffectSignature(ItemStack stack) {
+		if (stack == null || stack.isEmpty()) return "";
+		PotionContentsComponent contents = stack.get(DataComponentTypes.POTION_CONTENTS);
+		if (contents == null) return "";
+
+		List<String> effectIds = new ArrayList<>();
+		for (StatusEffectInstance effect : contents.getEffects()) {
+			if (effect == null || effect.getEffectType() == null || effect.getEffectType().value() == null) continue;
+			Identifier id = Registries.STATUS_EFFECT.getId(effect.getEffectType().value());
+			if (id != null) effectIds.add(id.toString());
+		}
+		if (effectIds.isEmpty()) return "";
+		Collections.sort(effectIds);
+		return String.join("+", effectIds);
+	}
+
 	public static boolean setInvSlot(int slot) {
-		if (!dlindustries.uk.daduncs.managers.AntibanbyDaduncs.canSwapSlotNow()
-				|| dlindustries.uk.daduncs.managers.AntibanbyDaduncs.isSlotPending()) return false;
-		if (mc.player == null || mc.interactionManager == null) return false;
+		if (!AntibanbyDaduncs.canSwapSlotNow()) return false;
+		if (mc == null || mc.player == null || mc.interactionManager == null
+				|| mc.player.isSpectator() || !mc.player.isAlive() || mc.player.isDead()) return false;
 		if (slot < 0 || slot > 8) return false;
 		if (mc.currentScreen != null) return false;
 		mc.player.getInventory().setSelectedSlot(slot);
-		((ClientPlayerInteractionManagerAccessor) mc.interactionManager).syncSlot();
-		return true;
+		var manager = (ClientPlayerInteractionManagerAccessor) mc.interactionManager;
+		manager.syncSlot();
+		return manager.getLastSelectedSlot() == slot && !AntibanbyDaduncs.isSlotPending()
+				&& mc.player.getInventory().getSelectedSlot() == slot;
 	}
 
 	public static boolean selectItemFromHotbar(Predicate<Item> item) {
@@ -180,11 +284,9 @@ public final class InventoryUtils {
 
 	public static boolean selectSword() {
 		int itemIndex = getSwordSlot();
-
-		if (itemIndex != -1) {
-			InventoryUtils.setInvSlot(itemIndex);
-			return true;
-		} else return false;
+		if (itemIndex == -1) return false;
+		if (mc.player.getInventory().getSelectedSlot() == itemIndex) return true;
+		return InventoryUtils.setInvSlot(itemIndex);
 	}
 
 	public static int findSplash(StatusEffect type, int duration, int amplifier) {
@@ -225,11 +327,9 @@ public final class InventoryUtils {
 
 	public static boolean selectAxe() {
 		int itemIndex = getAxeSlot();
-
-		if (itemIndex != -1) {
-			setInvSlot(itemIndex);
-			return true;
-		} else return false;
+		if (itemIndex == -1) return false;
+		if (mc.player.getInventory().getSelectedSlot() == itemIndex) return true;
+		return setInvSlot(itemIndex);
 	}
 
 	public static int findRandomTotemSlot() {

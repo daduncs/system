@@ -46,9 +46,16 @@ public final class AnnouncementCard {
     private static final Identifier REFRESH = Identifier.of("system", "textures/gui/refresh.png");
     private static final Identifier DOWNLOAD = Identifier.of("system", "textures/gui/download.png");
     private static final Identifier SUPPORT = Identifier.of("system", "textures/gui/support.png");
+    private static final Identifier DESCRIPTION = Identifier.of("system", "textures/gui/description.png");
+    private static final Identifier HOTKEYS = Identifier.of("system", "textures/gui/hotkeyshud.png");
+    private static final Identifier SEARCH = Identifier.of("system", "textures/gui/search.png");
 
     private static final int HEAD = Card.HEAD;
     private static final int PADDING = 12;
+    private static final int GUIDE_TOP_PAD = 6;
+    private static final int GUIDE_ROW_HEIGHT = 25;
+    private static final int COLUMN_GAP = 32;
+    private static final int GUIDE_BOTTOM_GAP = 8;
     private static final int BUTTON_HEIGHT = 26;
     private static final int BUTTON_GAP = 6;
     private static final float BUTTON_RADIUS = 9f;
@@ -57,6 +64,8 @@ public final class AnnouncementCard {
 
     private static final int BUTTON_FILL = 0xDB1C1C1F;
     private static final int BUTTON_FILL_HOVER = 0xDB27272B;
+    private static final int BUTTON_FILL_SOLID = 0xFF1C1C1F;
+    private static final int BUTTON_FILL_HOVER_SOLID = 0xFF27272B;
 
     private final Anim openAnim = new Anim(0f, 9f);
     private final Anim updateAnim = new Anim(0f, 9f);
@@ -71,8 +80,16 @@ public final class AnnouncementCard {
     private float refreshTurn;
     private float refreshTarget;
 
-    public int height() {
-        return Math.round(HEAD + ease(openAnim.get()) * getBodyHeight());
+    private static boolean twoColumns(int width) {
+        return width >= 520;
+    }
+
+    private static int guideHeight(int width) {
+        return GUIDE_ROW_HEIGHT * (twoColumns(width) ? 2 : 4);
+    }
+
+    public int height(int width) {
+        return Math.round(HEAD + ease(openAnim.get()) * getBodyHeight(width));
     }
 
     public void render(DrawContext context, int x, int y, int width, int mouseX, int mouseY, float delta, float alpha) {
@@ -85,7 +102,7 @@ public final class AnnouncementCard {
         updateAnim.update(delta);
 
         Layout layout = new Layout(x, y, width);
-        int height = height();
+        int height = height(width);
         float shown = ease(openAnim.get());
 
         boolean headHovered = layout.head.isInside(mouseX, mouseY);
@@ -98,8 +115,14 @@ public final class AnnouncementCard {
         headHover.update(delta);
 
         int accent = legible(Theme.accent);
-        int background = Theme.lerp(Theme.card, Theme.cardHover, headHover.get());
-        Render2D.drawBlurRoundRect(context, x, y, width, height, Theme.CARD_ROUND, 1f, Theme.BLUR * alpha, background, alpha);
+        if (ClickGUI.solidBackground.getValue()) {
+            int background = Theme.lerp(Theme.cardSolid, Theme.cardHoverSolid, headHover.get());
+            Render2D.drawRoundRect(context, x, y, width, height, Theme.CARD_ROUND, Theme.fade(background, alpha));
+            Render2D.drawRoundOutline(context, x, y, width, height, Theme.CARD_ROUND, 1f, Theme.fade(0x16FFFFFF, alpha));
+        } else {
+            int background = Theme.lerp(Theme.card, Theme.cardHover, headHover.get());
+            Render2D.drawBlurRoundRect(context, x, y, width, height, Theme.CARD_ROUND, 1f, Theme.BLUR * alpha, background, alpha);
+        }
 
         renderHead(context, layout, x, y, mouseX, mouseY, delta, alpha, accent);
 
@@ -121,6 +144,16 @@ public final class AnnouncementCard {
 
         String title = manager != null ? manager.getPageTitle() : "About System";
         TextRenderer.drawLabelMenu(title, context, x + 37, y + HEAD / 2 - 1, Theme.fade(Theme.text, alpha));
+
+        if (shown > 0.01f && System.INSTANCE != null && System.INSTANCE.getVersion() != null) {
+            String version = System.INSTANCE.getVersion().trim();
+            int right = Math.round(layout.refresh.x) - 6;
+            int left = right - TextRenderer.tinyWidth(version);
+            float titleEnd = layout.tag == null ? x + 37 + getTitleWidth(title) : layout.tag.x + layout.tag.width;
+            if (left > titleEnd + 8) {
+                TextRenderer.drawTiny(version, context, left, y + HEAD / 2 - 1, Theme.fade(Theme.muted, alpha * shown));
+            }
+        }
 
         if (layout.tag != null) {
             Box tag = layout.tag;
@@ -169,8 +202,80 @@ public final class AnnouncementCard {
     private void renderBody(DrawContext context, Layout layout, int mouseX, int mouseY, float delta, float alpha, int accent) {
         boolean interactive = openAnim.get() > 0.6f;
 
+        renderGuide(context, layout.guide, alpha, accent);
         renderUpdateButton(context, layout.update, mouseX, mouseY, delta, alpha, accent, interactive);
         renderDiscordButton(context, layout.discord, mouseX, mouseY, delta, alpha, interactive);
+    }
+
+    private void renderGuide(DrawContext context, Box guide, float alpha, int accent) {
+        boolean wide = twoColumns(Math.round(guide.width) + PADDING * 2);
+        float columnWidth = wide ? (guide.width - COLUMN_GAP) / 2f : guide.width;
+        float secondX = wide ? guide.x + columnWidth + COLUMN_GAP : guide.x;
+        float secondY = wide ? guide.y : guide.y + 2 * GUIDE_ROW_HEIGHT;
+        if (wide) {
+            Render2D.drawRoundRect(context, guide.getCenterX(), guide.y + 6, 1, guide.height - 12, 0.5f,
+                    Theme.fade(Theme.divider, alpha));
+        }
+
+        int shortcut = Theme.lerp(accent, Theme.text, 0.35f);
+        renderShortcut(context, guide.x, guide.y, columnWidth, DESCRIPTION, "Module description", "Hover", alpha, shortcut);
+        renderShortcut(context, guide.x, guide.y + GUIDE_ROW_HEIGHT, columnWidth, null, "Module settings", "Right click", alpha, shortcut);
+        renderShortcut(context, secondX, secondY, columnWidth, HOTKEYS, "Bind & activation", "Middle click", alpha, shortcut);
+        renderShortcut(context, secondX, secondY + GUIDE_ROW_HEIGHT, columnWidth, SEARCH, "Search modules", "Ctrl + F", alpha, shortcut);
+    }
+
+    private static void renderShortcut(DrawContext context, float x, float y, float width, Identifier icon,
+                                       String action, String shortcut, float alpha, int colour) {
+        float center = y + GUIDE_ROW_HEIGHT / 2f;
+        int muted = Theme.lerp(Theme.muted, Theme.text, 0.3f);
+        if (icon == null) {
+            drawSlidersGlyph(context, x + 1, center - 8, alpha, muted);
+        } else {
+            drawIcon(context, icon, x + 9, center, 0, Theme.fade(muted, alpha));
+        }
+
+        TextRenderer.drawButton(action, context, x + 25, center, Theme.fade(Theme.text, alpha));
+        float end = x + width - 4;
+        float room = end - (x + 31 + TextRenderer.buttonWidth(action));
+        int ink = Theme.fade(colour, alpha);
+        if ("Ctrl + F".equals(shortcut) && room >= 60) {
+            float f = keycap(context, end, center, "F", ink, alpha);
+            TextRenderer.drawButton("+", context, f - 10, center, ink);
+            keycap(context, f - 14, center, "Ctrl", ink, alpha);
+        } else {
+            float start = keycap(context, end, center, shortcut, ink, alpha);
+            if (room >= end - start + 15) {
+                Render2D.drawRoundOutline(context, start - 14, center - 6, 9, 12, 4, 1, ink);
+                Render2D.drawRoundRect(context, start - 10, center - 5, 1, 4, 0.5f, ink);
+                if ("Right click".equals(shortcut))
+                    Render2D.drawRoundRect(context, start - 9, center - 5, 3, 4, 1, ink);
+                if ("Middle click".equals(shortcut))
+                    Render2D.drawRoundRect(context, start - 11, center - 5, 3, 5, 1.5f, ink);
+            }
+        }
+    }
+
+    private static float keycap(DrawContext context, float right, float center, String label, int ink, float alpha) {
+        float width = TextRenderer.buttonWidth(label) + 12;
+        Render2D.drawRoundRect(context, right - width, center - 8, width, 16, 4,
+                Theme.fade(Theme.lerp(Theme.cardSolid, Theme.accent, 0.22f), alpha));
+        TextRenderer.drawButton(label, context, right - width + 6, center, ink);
+        return right - width;
+    }
+
+    private static void drawSlidersGlyph(DrawContext context, float boxX, float boxY, float alpha, int accent) {
+        int barColour = Theme.fade(accent, alpha * 0.75f);
+        int knobColour = Theme.fade(accent, alpha);
+        float barX = boxX + 3.5f;
+        float barW = 9f;
+
+        Render2D.drawRoundRect(context, barX, boxY + 4.5f, barW, 1f, 0.5f, barColour);
+        Render2D.drawRoundRect(context, barX, boxY + 7.5f, barW, 1f, 0.5f, barColour);
+        Render2D.drawRoundRect(context, barX, boxY + 10.5f, barW, 1f, 0.5f, barColour);
+
+        Render2D.drawCircle(context, boxX + 6.0f, boxY + 5.0f, 1.4f, knobColour);
+        Render2D.drawCircle(context, boxX + 10.2f, boxY + 8.0f, 1.4f, knobColour);
+        Render2D.drawCircle(context, boxX + 6.8f, boxY + 11.0f, 1.4f, knobColour);
     }
 
     private void renderUpdateButton(DrawContext context, Box box, int mouseX, int mouseY, float delta, float alpha, int accent, boolean interactive) {
@@ -194,12 +299,18 @@ public final class AnnouncementCard {
         discordHover.to(hovered ? 1f : 0f);
         discordHover.update(delta);
 
-        renderButton(context, box, SUPPORT, "Support / Our Discord", Theme.text, discordHover.get(), alpha);
+        renderButton(context, box, SUPPORT, "Discord support", Theme.text, discordHover.get(), alpha);
     }
 
     private void renderButton(DrawContext context, Box box, Identifier icon, String text, int colour, float hover, float alpha) {
-        int fill = Theme.lerp(BUTTON_FILL, BUTTON_FILL_HOVER, hover);
-        Render2D.drawBlurRoundRect(context, box.x, box.y, box.width, box.height, BUTTON_RADIUS, 1f, Theme.BLUR * alpha, fill, alpha);
+        if (ClickGUI.solidBackground.getValue()) {
+            int fill = Theme.lerp(BUTTON_FILL_SOLID, BUTTON_FILL_HOVER_SOLID, hover);
+            Render2D.drawRoundRect(context, box.x, box.y, box.width, box.height, BUTTON_RADIUS, Theme.fade(fill, alpha));
+            Render2D.drawRoundOutline(context, box.x, box.y, box.width, box.height, BUTTON_RADIUS, 1f, Theme.fade(0x14FFFFFF, alpha));
+        } else {
+            int fill = Theme.lerp(BUTTON_FILL, BUTTON_FILL_HOVER, hover);
+            Render2D.drawBlurRoundRect(context, box.x, box.y, box.width, box.height, BUTTON_RADIUS, 1f, Theme.BLUR * alpha, fill, alpha);
+        }
 
         int labelColour = Theme.lerp(Theme.fade(colour, 0.85f), colour, hover);
         drawLabel(context, icon, text, box.getCenterX(), box.getCenterY(), Theme.fade(labelColour, alpha));
@@ -239,7 +350,7 @@ public final class AnnouncementCard {
             return true;
         }
 
-        if (!interactive || mouseY > y + height()) {
+        if (!interactive || mouseY > y + height(width)) {
             return false;
         }
 
@@ -257,15 +368,16 @@ public final class AnnouncementCard {
             return true;
         }
 
-        return mouseX >= x && mouseX <= x + width && mouseY >= y && mouseY <= y + height();
+        return mouseX >= x && mouseX <= x + width && mouseY >= y && mouseY <= y + height(width);
     }
 
     private UpdateManager getManager() {
         return System.INSTANCE != null ? System.INSTANCE.getUpdateManager() : null;
     }
 
-    private float getBodyHeight() {
-        return 4 + updateAnim.get() * (BUTTON_HEIGHT + BUTTON_GAP) + BUTTON_HEIGHT + PADDING;
+    private float getBodyHeight(int width) {
+        return GUIDE_TOP_PAD + guideHeight(width) + GUIDE_BOTTOM_GAP
+                + updateAnim.get() * (BUTTON_HEIGHT + BUTTON_GAP) + BUTTON_HEIGHT + PADDING;
     }
 
     private static int getTitleWidth(String title) {
@@ -401,6 +513,7 @@ public final class AnnouncementCard {
         private final Box chevron;
         private final Box refresh;
         private final Box tag;
+        private final Box guide;
         private final Box update;
         private final Box discord;
 
@@ -420,7 +533,10 @@ public final class AnnouncementCard {
             }
 
             float innerWidth = width - PADDING * 2;
-            float rowY = y + HEAD + 4;
+            float rowY = y + HEAD + GUIDE_TOP_PAD;
+
+            guide = new Box(x + PADDING, rowY, innerWidth, guideHeight(width));
+            rowY += guide.height + GUIDE_BOTTOM_GAP;
 
             update = new Box(x + PADDING, rowY, innerWidth, BUTTON_HEIGHT);
             rowY += updateAnim.get() * (BUTTON_HEIGHT + BUTTON_GAP);

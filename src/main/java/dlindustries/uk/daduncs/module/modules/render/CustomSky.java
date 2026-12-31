@@ -82,7 +82,6 @@ public final class CustomSky extends Module {
 				alpha);
 	}
 
-
 	private static float night(float day) {
 		float sun = (float) Math.cos((day - 0.25f) * Math.PI * 2.0);
 

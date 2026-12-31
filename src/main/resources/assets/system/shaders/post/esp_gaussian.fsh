@@ -11,8 +11,6 @@ float weight(float x) {
     return exp(-(x * x) / (2.0 * sigma * sigma));
 }
 
-
-
 void main() {
     vec2 texel = 1.0 / vec2(textureSize(InSampler, 0));
 #ifdef HORIZONTAL

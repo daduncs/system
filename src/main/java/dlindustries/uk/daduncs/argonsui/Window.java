@@ -90,7 +90,6 @@ public final class Window {
 			moduleButton.render(context, mouseX, mouseY, delta);
 	}
 
-
 	public void keyPressed(int keyCode, int scanCode, int modifiers) {
 		for (ModuleButton moduleButton : moduleButtons)
 			moduleButton.keyPressed(keyCode, scanCode, modifiers);
@@ -104,7 +103,6 @@ public final class Window {
 
 		dragging = false;
 	}
-
 
 	public boolean isDraggingAlready() {
 		for(Window window : parent.windows)

@@ -22,6 +22,7 @@ package dlindustries.uk.daduncs.module.modules.cart;
 
 import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
+import dlindustries.uk.daduncs.managers.LowPriorityCoordinator;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.modules.client.ClickGUI;
@@ -36,7 +37,6 @@ import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.minecraft.screen.slot.SlotActionType;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -61,10 +61,16 @@ public final class InvCart extends Module implements TickListener {
             .setDescription(EncryptedString.of("Automatically opens and closes the inventory for you"));
     private final number stayOpenFor = new number(EncryptedString.of("Stay Open For"), 0, 20, 0, 1);
 
+    private static final Random RANDOM = new Random();
+
     private final TimerUtils actionTimer = new TimerUtils();
     private final TimerUtils closeTimer = new TimerUtils();
     private int lastActionTick = -1;
+    private int screenOpenTick = -1;
+    private int sprintStopTick = -1;
     private InventoryScreen openedScreen;
+    private InventoryScreen activeScreen;
+    private boolean completedOnActiveScreen;
 
     public InvCart() {
         super(EncryptedString.of("InvCart"),
@@ -77,44 +83,81 @@ public final class InvCart extends Module implements TickListener {
     @Override
     public void onEnable() {
         eventManager.add(TickListener.class, this);
-        actionTimer.reset();
-        closeTimer.reset();
-        lastActionTick = -1;
+        resetState();
         super.onEnable();
     }
 
     @Override
     public void onDisable() {
         eventManager.remove(TickListener.class, this);
-        openedScreen = null;
-        lastActionTick = -1;
+        resetState();
         super.onDisable();
+    }
+
+    @Override
+    public void onPlayerChanged() {
+        resetState();
+    }
+
+    private void resetState() {
+        activeScreen = null;
+        openedScreen = null;
+        completedOnActiveScreen = false;
+        lastActionTick = -1;
+        screenOpenTick = -1;
+        sprintStopTick = -1;
+        actionTimer.reset();
+        closeTimer.reset();
     }
 
     @Override
     public void onTick() {
         if (mc.currentScreen != openedScreen) openedScreen = null;
-        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
-        if (UtilitySwapper.isSwapping) return;
+        InventoryScreen current = mc.currentScreen instanceof InventoryScreen inv ? inv : null;
+        if (current != activeScreen) {
+            activeScreen = current;
+            completedOnActiveScreen = false;
+            screenOpenTick = (current != null && mc.player != null) ? mc.player.age : -1;
+            actionTimer.reset();
+        }
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) {
+            resetState();
+            return;
+        }
+        if (UtilitySwapper.isSwapping || LowPriorityCoordinator.isAutoInventoryLocked()) return;
 
         if (shouldOpenScreen() && autoOpen.getValue()) {
-            if (mc.player.isSprinting()) {
-                mc.player.setSprinting(false);
-                return;
-            }
             if (mc.player.isUsingItem() || mc.player.isSneaking() || hasActiveMovementInput()) {
                 return;
             }
-            if (autoSwitch.getValue() && AntibanbyDaduncs.canSwapSlotNow() && !AntibanbyDaduncs.isSlotPending()) {
+            if (mc.interactionManager.isBreakingBlock()) {
+                if (!AntibanbyDaduncs.isDiggingSent() && AntibanbyDaduncs.canInventoryActionNow()) {
+                    mc.interactionManager.cancelBlockBreaking();
+                }
+                return;
+            }
+            if (mc.player.isSprinting()) {
+                mc.player.setSprinting(false);
+                sprintStopTick = mc.player.age;
+                return;
+            }
+            if (mc.player.age <= sprintStopTick) {
+                return;
+            }
+            if (autoSwitch.getValue()) {
                 int targetSlot = cartSlot.getValueInt() - 1;
                 if (mc.player.getInventory().getSelectedSlot() != targetSlot) {
-                    InventoryUtils.setInvSlot(targetSlot);
+                    if (!AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()
+                            || !InventoryUtils.setInvSlot(targetSlot)) {
+                        return;
+                    }
                 }
             }
             var screen = new InventoryScreen(mc.player);
             mc.setScreen(screen);
             if (mc.currentScreen != screen) return;
-            openedScreen = screen;
+            activeScreen = openedScreen = screen;
+            screenOpenTick = mc.player.age;
             actionTimer.reset();
             closeTimer.reset();
             lastActionTick = mc.player.age;
@@ -126,11 +169,15 @@ public final class InvCart extends Module implements TickListener {
                 || !screen.getScreenHandler().getCursorStack().isEmpty()) {
             return;
         }
+        if (!mc.player.isAlive() || mc.player.isSpectator() || mc.player.isInCreativeMode()
+                || mc.getOverlay() != null || !mc.isWindowFocused()) {
+            return;
+        }
 
         long delayMs = delay.getValueLong() * 50L;
         long stayOpenMs = stayOpenFor.getValueLong() * 50L;
         if (ClickGUI.randomisedTiming.getValue()) {
-            long variance = (long) ClickGUI.VARIANCE;
+            long variance = ClickGUI.variance.getValueLong();
             long delayOffset = (long) (Math.random() * variance);
             long stayOffset = (long) (Math.random() * variance);
             delayMs += delayOffset;
@@ -139,26 +186,39 @@ public final class InvCart extends Module implements TickListener {
 
         PlayerInventory inventory = mc.player.getInventory();
 
-        if (mc.player.isSprinting()) {
-            mc.player.setSprinting(false);
+        if (mc.player.isUsingItem() || mc.player.isSneaking() || hasActiveMovementInput()) {
             return;
         }
-        if (mc.player.isSneaking() || mc.player.isUsingItem() || hasActiveMovementInput()) {
+        if (mc.interactionManager.isBreakingBlock()) {
+            if (!AntibanbyDaduncs.isDiggingSent() && AntibanbyDaduncs.canInventoryActionNow()) {
+                mc.interactionManager.cancelBlockBreaking();
+            }
+            return;
+        }
+        if (mc.player.isSprinting()) {
+            mc.player.setSprinting(false);
+            sprintStopTick = mc.player.age;
+            return;
+        }
+        if (mc.player.age <= sprintStopTick || mc.player.age <= screenOpenTick) {
             return;
         }
 
         if (actionTimer.hasReached(delayMs)) {
-            if (!AntibanbyDaduncs.canInventoryActionNow() || !mc.player.currentScreenHandler.getCursorStack().isEmpty()) {
+            if (!AntibanbyDaduncs.canClickSlotNow() || !mc.player.currentScreenHandler.getCursorStack().isEmpty()) {
                 return;
             }
 
             if (offhand.getValue() && mc.player.getOffHandStack().getItem() != Items.TNT_MINECART) {
                 int slot = findCart();
                 if (slot != -1) {
-                    mc.interactionManager.clickSlot(mc.player.currentScreenHandler.syncId, slot, 40, SlotActionType.SWAP, mc.player);
+                    if (!InventoryUtils.swapInventorySlot(screen, slot, 40)) return;
                     actionTimer.reset();
                     closeTimer.reset();
                     lastActionTick = mc.player.age;
+                    if ((hasOffhand() && hasHotbar()) || findCart() == -1) {
+                        completedOnActiveScreen = true;
+                    }
                     return;
                 }
             }
@@ -169,19 +229,24 @@ public final class InvCart extends Module implements TickListener {
                 if (hotbarStack.isEmpty() || (forceCart.getValue() && hotbarStack.getItem() != Items.TNT_MINECART)) {
                     int slot = findCart();
                     if (slot != -1) {
-                        mc.interactionManager.clickSlot(mc.player.currentScreenHandler.syncId, slot, targetHotbar, SlotActionType.SWAP, mc.player);
+                        if (!InventoryUtils.swapInventorySlot(screen, slot, targetHotbar)) return;
                         actionTimer.reset();
                         closeTimer.reset();
                         lastActionTick = mc.player.age;
+                        if ((hasOffhand() && hasHotbar()) || findCart() == -1) {
+                            completedOnActiveScreen = true;
+                        }
                         return;
                     }
                 }
             }
 
+            completedOnActiveScreen = true;
             actionTimer.reset();
         }
 
-        if (autoOpen.getValue() && shouldCloseScreen() && mc.player.age > lastActionTick && closeTimer.hasReached(stayOpenMs)) {
+        if (autoOpen.getValue() && shouldCloseScreen() && mc.player.age > lastActionTick
+                && closeTimer.hasReached(stayOpenMs) && AntibanbyDaduncs.canInventoryActionNow()) {
             mc.player.closeHandledScreen();
             openedScreen = null;
             closeTimer.reset();
@@ -210,11 +275,38 @@ public final class InvCart extends Module implements TickListener {
         if (slots.isEmpty())
             return -1;
 
-        return slots.get(new Random().nextInt(slots.size()));
+        return slots.get(RANDOM.nextInt(slots.size()));
+    }
+
+    public boolean hasPendingManagedWork(InventoryScreen screen) {
+        if (screen == null || mc.player == null || mc.world == null || mc.interactionManager == null
+                || !mc.player.isAlive() || mc.player.isSpectator() || mc.player.isInCreativeMode()
+                || mc.getOverlay() != null || !mc.isWindowFocused()
+                || UtilitySwapper.isSwapping || LowPriorityCoordinator.isAutoInventoryLocked()
+                || mc.currentScreen != screen
+                || mc.player.currentScreenHandler != screen.getScreenHandler()
+                || !screen.getScreenHandler().getCursorStack().isEmpty()) {
+            return false;
+        }
+        if (screen == activeScreen && completedOnActiveScreen) {
+            return false;
+        }
+        if (InventoryUtils.countItemExceptHotbar(item -> item == Items.TNT_MINECART) <= 0) {
+            return false;
+        }
+        if (offhand.getValue() && mc.player.getOffHandStack().getItem() != Items.TNT_MINECART) {
+            return true;
+        }
+        if (hotbar.getValue()) {
+            int targetHotbar = cartSlot.getValueInt() - 1;
+            ItemStack hotbarStack = mc.player.getInventory().getStack(targetHotbar);
+            return hotbarStack.isEmpty() || (forceCart.getValue() && hotbarStack.getItem() != Items.TNT_MINECART);
+        }
+        return false;
     }
 
     public boolean shouldCloseScreen() {
-        return openedScreen != null && mc.currentScreen == openedScreen && hasOffhand() && hasHotbar();
+        return openedScreen != null && mc.currentScreen == openedScreen && ((hasOffhand() && hasHotbar()) || findCart() == -1);
     }
 
     public boolean shouldOpenScreen() {

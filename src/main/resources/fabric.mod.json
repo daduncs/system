@@ -1,44 +1,32 @@
 {
   "schemaVersion": 1,
-  "id": "marlowcrystal",
-  "version": "1.1.0",
-  "name": "Marlow's Crystal Optimizer",
-  "description": "Optimization that fixes waiting on the server after crystal break before end crystal entities are cleaned.",
+  "id": "totemtweaks",
+  "version": "${version}",
+  "name": "Totem Tweaks",
+  "description": "Changeable totem sizes and extensive customizability of the pop animation.",
   "authors": [
-    "Bram",
-    "Marlow"
+    "Pathdos"
   ],
   "contact": {
-    "homepage": "https://modrinth.com/mod/marlow-crystal-optimizer",
-    "issues": "https://github.com/Bram1903/MarlowsCrystalOptimizer/issues",
-    "sources": "https://github.com/Bram1903/MarlowsCrystalOptimizer"
+    "homepage": "https://modrinth.com/mod/cpvp",
+    "issues": "https://github.com/eleqz/Totem-Tweaks/issues",
+    "sources": "https://github.com/eleqz/Totem-Tweaks"
   },
-  "license": "MIT",
-  "//": "Note: Stealth disguise profile for anti-detection. Original Marlow's Crystal Optimizer is MIT-licensed by Bram & Marlow. System repository: https://github.com/daduncs/system",
-  "custom": {
-    "system:version": "${version}",
-    "disclaimer": "Stealth disguise profile for anti-detection. Original Marlow's Crystal Optimizer is MIT-licensed by Bram & Marlow. System repository: https://github.com/daduncs/system"
-  },
-  "icon": "assets/system/icon.png",
-  "environment": "client",
+  "license": "ARR",
+  "icon": "assets/totemtweaks/icon.png",
+  "environment": "*",
   "entrypoints": {
     "main": [
       "dlindustries.uk.daduncs.Main"
     ]
   },
   "mixins": [
-    "client.mixins.json"
+    "totemtweaks.mixins.json"
   ],
   "depends": {
-    "fabricloader": ">=${loader_version}",
-    "fabric": "*",
-    "minecraft": "1.21.11"
-  },
-  "recommends": {
-    "sodium": "*"
-  },
-  "breaks": {
-    "slight-gui-modifications": "*",
-    "vulkanmod": "*"
+    "fabricloader": ">=0.16.0",
+    "fabric-api": "*",
+    "minecraft": "~1.21.11",
+    "java": ">=21"
   }
 }

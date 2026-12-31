@@ -21,6 +21,7 @@
 package dlindustries.uk.daduncs.gui;
 
 import dlindustries.uk.daduncs.module.Module;
+import dlindustries.uk.daduncs.module.modules.client.ClickGUI;
 import dlindustries.uk.daduncs.module.setting.Setting;
 import dlindustries.uk.daduncs.module.setting.bind;
 import dlindustries.uk.daduncs.render.Render2D;
@@ -169,8 +170,14 @@ public final class Card {
 		hover.update(delta);
 		menu.update(delta);
 
-		int background = Theme.lerp(Theme.card, Theme.cardHover, hover.get());
-		Render2D.drawBlurRoundRect(context, x, y, width, height(), Theme.CARD_ROUND, 1f, Theme.BLUR * alpha, background, alpha);
+		if (ClickGUI.solidBackground.getValue()) {
+			int background = Theme.lerp(Theme.cardSolid, Theme.cardHoverSolid, hover.get());
+			Render2D.drawRoundRect(context, x, y, width, height(), Theme.CARD_ROUND, Theme.fade(background, alpha));
+			Render2D.drawRoundOutline(context, x, y, width, height(), Theme.CARD_ROUND, 1f, Theme.fade(0x16FFFFFF, alpha));
+		} else {
+			int background = Theme.lerp(Theme.card, Theme.cardHover, hover.get());
+			Render2D.drawBlurRoundRect(context, x, y, width, height(), Theme.CARD_ROUND, 1f, Theme.BLUR * alpha, background, alpha);
+		}
 
 		float slide = SLIDE * on.get();
 		int colour = Theme.fade(Theme.lerp(Theme.text, Theme.accent, on.get()), alpha);
@@ -292,7 +299,12 @@ public final class Card {
 		int panelX = x + width / 2 - panelWidth / 2;
 		int panelY = y + HEAD / 2 - panelHeight / 2;
 
-		Render2D.drawBlurRoundRect(context, panelX, panelY, panelWidth, panelHeight, Theme.CARD_ROUND, 1f, Theme.BLUR * alpha, 0xF0141414, progress * alpha);
+		if (ClickGUI.solidBackground.getValue()) {
+			Render2D.drawRoundRect(context, panelX, panelY, panelWidth, panelHeight, Theme.CARD_ROUND, Theme.fade(0xFF141414, progress * alpha));
+			Render2D.drawRoundOutline(context, panelX, panelY, panelWidth, panelHeight, Theme.CARD_ROUND, 1f, Theme.fade(0x16FFFFFF, progress * alpha));
+		} else {
+			Render2D.drawBlurRoundRect(context, panelX, panelY, panelWidth, panelHeight, Theme.CARD_ROUND, 1f, Theme.BLUR * alpha, 0xF0141414, progress * alpha);
+		}
 
 		if (progress < 0.7f)
 			return;
@@ -300,22 +312,27 @@ public final class Card {
 		int centre = x + width / 2;
 
 		if (binding == LISTENING) {
-			String ask = "press any key";
-			TextRenderer.drawSmall(ask, context, centre - TextRenderer.smallWidth(ask) / 2, panelY + 29, Theme.fade(Theme.accent, alpha));
+			String ask = "Press any key";
+			String hint = "Esc clears the bind";
+			TextRenderer.drawSmallBold(ask, context, centre - TextRenderer.smallBoldWidth(ask) / 2, panelY + 17, Theme.fade(Theme.text, alpha));
+			TextRenderer.drawSmall(hint, context, centre - TextRenderer.smallWidth(hint) / 2, panelY + 33, Theme.fade(Theme.lift(Theme.accent), alpha));
 			return;
 		}
 
 		String title = "activation";
 		TextRenderer.drawSmall(title, context, centre - TextRenderer.smallWidth(title) / 2, panelY + 13, Theme.fade(Theme.muted, alpha));
 
-		Render2D.drawRoundRect(context, centre - 70, panelY + 26, 66, 18, 6, Theme.fade(Theme.field, alpha));
-		Render2D.drawRoundRect(context, centre + 4, panelY + 26, 66, 18, 6, Theme.fade(Theme.field, alpha));
+		boolean hold = key != null && key.isHold();
+		renderChoice(context, centre - 70, panelY + 26, "toggle", !hold);
+		renderChoice(context, centre + 4, panelY + 26, "hold", hold);
+	}
 
-		int toggleColour = Theme.fade(key != null && !key.isHold() ? Theme.accent : Theme.muted, alpha);
-		int holdColour = Theme.fade(key != null && key.isHold() ? Theme.accent : Theme.muted, alpha);
-
-		TextRenderer.drawSmallBold("toggle", context, centre - 37 - TextRenderer.smallBoldWidth("toggle") / 2, panelY + 33, toggleColour);
-		TextRenderer.drawSmallBold("hold", context, centre + 37 - TextRenderer.smallBoldWidth("hold") / 2, panelY + 33, holdColour);
+	private void renderChoice(DrawContext context, int x, int y, String label, boolean active) {
+		int fill = active ? Theme.lerp(Theme.accent, Theme.text, 0.55f) : Theme.field;
+		int ink = Theme.fade(active ? Theme.cardSolid : Theme.text, alpha);
+		Render2D.drawRoundRect(context, x, y, 66, 18, 6, Theme.fade(fill, alpha));
+		if (active) Render2D.drawCheck(context, x + 10, y + 9, ink);
+		TextRenderer.drawSmallBold(label, context, x + (active ? 37 : 33) - TextRenderer.smallBoldWidth(label) / 2, y + 7, ink);
 	}
 
 	public boolean hovered(int x, int y, int width, int mouseX, int mouseY) {

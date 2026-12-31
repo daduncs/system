@@ -61,6 +61,7 @@ public final class ConfigList {
 
     private final List<Hit> hits = new ArrayList<>();
 
+    private final Anim createHover = new Anim(0f, 12f);
     private final Anim saveHover = new Anim(0f, 12f);
     private final Anim importHover = new Anim(0f, 12f);
     private final Anim resetHover = new Anim(0f, 12f);
@@ -71,7 +72,7 @@ public final class ConfigList {
     private int actionX;
     private int actionY;
     private int actionWidth;
-    private int resetWidth;
+    private int rightWidth;
 
     private long savedAt;
     private long importedAt;
@@ -92,7 +93,7 @@ public final class ConfigList {
     private long copiedAt;
 
     public int height() {
-        return ACTION_HEIGHT + ACTION_GAP + manager().getConfigs().size() * (ROW_HEIGHT + ROW_GAP);
+        return 2 * (ACTION_HEIGHT + ACTION_GAP) + manager().getConfigs().size() * (ROW_HEIGHT + ROW_GAP);
     }
 
     public boolean renaming() {
@@ -105,11 +106,11 @@ public final class ConfigList {
         actionX = x + PAD;
         actionY = y;
         int totalWidth = width - PAD * 2;
-        actionWidth = (totalWidth - ACTION_GAP * 2) / 3;
-        resetWidth = totalWidth - (actionWidth + ACTION_GAP) * 2;
+        actionWidth = (totalWidth - ACTION_GAP) / 2;
+        rightWidth = totalWidth - actionWidth - ACTION_GAP;
         renderActions(context, mouseX, mouseY, alpha);
 
-        y += ACTION_HEIGHT + ACTION_GAP;
+        y += 2 * (ACTION_HEIGHT + ACTION_GAP);
 
         for (Config config : manager().getConfigs()) {
             renderRow(context, config, x + PAD, y, width - PAD * 2, mouseX, mouseY, alpha);
@@ -117,64 +118,75 @@ public final class ConfigList {
         }
     }
 
-    private int importX() {
+    private int rightX() {
         return actionX + actionWidth + ACTION_GAP;
     }
 
-    private int resetX() {
-        return actionX + (actionWidth + ACTION_GAP) * 2;
+    private int secondY() {
+        return actionY + ACTION_HEIGHT + ACTION_GAP;
     }
 
     private void renderActions(DrawContext context, int mouseX, int mouseY, float alpha) {
         long now = java.lang.System.currentTimeMillis();
-        int impX = importX();
-        int resX = resetX();
-
-        saveHover.to(overAction(actionX, actionWidth, mouseX, mouseY) ? 1f : 0f);
+        createHover.to(overAction(actionX, actionY, actionWidth, mouseX, mouseY) ? 1f : 0f);
+        createHover.update(0f);
+        saveHover.to(overAction(rightX(), actionY, rightWidth, mouseX, mouseY) ? 1f : 0f);
         saveHover.update(0f);
-        importHover.to(overAction(impX, actionWidth, mouseX, mouseY) ? 1f : 0f);
+        importHover.to(overAction(actionX, secondY(), actionWidth, mouseX, mouseY) ? 1f : 0f);
         importHover.update(0f);
-        resetHover.to(overAction(resX, resetWidth, mouseX, mouseY) ? 1f : 0f);
+        resetHover.to(overAction(rightX(), secondY(), rightWidth, mouseX, mouseY) ? 1f : 0f);
         resetHover.update(0f);
 
+        renderAction(context, actionX, actionY, actionWidth, null, "Create New", Theme.accent, createHover.get(), alpha);
+
         boolean saved = now - savedAt < FEEDBACK_MS;
-        String saveText = saved ? "Saved" : (actionWidth < 95 ? "Save" : "Save Config");
-        renderAction(context, actionX, actionWidth, saved ? saveCheck.get() : SAVE, saveText,
+        String saveText = saved ? "Saved" : "Save Config";
+        renderAction(context, rightX(), actionY, rightWidth, saved ? saveCheck.get() : SAVE, saveText,
                 saved ? Theme.accent : Theme.text, saveHover.get(), alpha);
 
         boolean importing = manager().isImporting();
         boolean imported = now - importedAt < FEEDBACK_MS;
         boolean importFailed = now - importFailedAt < FEEDBACK_MS;
-        String importText = importing ? "Browsing..." : imported ? "Imported" : importFailed ? "Failed" : (actionWidth < 95 ? "Import" : "Import Config");
+        String importText = importing ? "Browsing..." : imported ? "Imported" : importFailed ? "Failed" : "Import Config";
         int importColour = imported ? Theme.accent : importFailed ? DANGER : importing ? Theme.accent : Theme.text;
-        renderAction(context, impX, actionWidth, imported ? importCheck.get() : IMPORT, importText,
+        renderAction(context, actionX, secondY(), actionWidth, imported ? importCheck.get() : IMPORT, importText,
                 importColour, importing ? 1f : importHover.get(), alpha);
 
         boolean armed = now - resetArmedAt < CONFIRM_MS;
         boolean done = now - resetDoneAt < FEEDBACK_MS;
-        String resText = done ? "Reset" : armed ? (resetWidth < 95 ? "Confirm" : "Click to confirm") : (resetWidth < 95 ? "Reset" : "Reset Config");
+        String resText = done ? "Reset" : armed ? "Confirm reset" : "Reset Config";
         int resColour = done ? Theme.accent : armed ? DANGER : Theme.text;
-        renderAction(context, resX, resetWidth, done ? resetCheck.get() : RESET, resText,
+        renderAction(context, rightX(), secondY(), rightWidth, done ? resetCheck.get() : RESET, resText,
                 resColour, armed ? 1f : resetHover.get(), alpha);
+        if (armed && !done) {
+            float left = 1f - (now - resetArmedAt) / (float) CONFIRM_MS;
+            Render2D.drawRoundRect(context, rightX() + 9, secondY() + ACTION_HEIGHT - 4,
+                    (rightWidth - 18) * left, 1.5f, 0.75f, Theme.fade(resColour, alpha));
+        }
     }
 
-    private void renderAction(DrawContext context, int x, int width, Identifier icon, String text, int colour, float hover, float alpha) {
+    private void renderAction(DrawContext context, int x, int y, int width, Identifier icon, String text, int colour, float hover, float alpha) {
         int fill = Theme.lerp(ACTION_FILL, ACTION_FILL_HOVER, hover);
-        Render2D.drawBlurRoundRect(context, x, actionY, width, ACTION_HEIGHT, ACTION_RADIUS, 1f, Theme.BLUR * alpha, fill, alpha);
+        Render2D.drawBlurRoundRect(context, x, y, width, ACTION_HEIGHT, ACTION_RADIUS, 1f, Theme.BLUR * alpha, fill, alpha);
 
         int labelColour = Theme.fade(Theme.lerp(Theme.fade(colour, 0.85f), colour, hover), alpha);
         float centerX = x + width / 2f;
-        float centerY = actionY + ACTION_HEIGHT / 2f;
+        float centerY = y + ACTION_HEIGHT / 2f;
         float contentWidth = 18f + TextRenderer.buttonWidth(text);
         float left = centerX - contentWidth / 2f;
         if (left < x + 4f) left = x + 4f;
 
-        Render2D.drawRoundImage(context, left, centerY - 6f, 12f, 12f, 0f, icon, labelColour);
+        if (icon == null) {
+            Render2D.drawRoundRect(context, left + 1, centerY - 0.75f, 10, 1.5f, 0.75f, labelColour);
+            Render2D.drawRoundRect(context, left + 5.25f, centerY - 5, 1.5f, 10, 0.75f, labelColour);
+        } else {
+            Render2D.drawRoundImage(context, left, centerY - 6f, 12f, 12f, 0f, icon, labelColour);
+        }
         TextRenderer.drawButton(text, context, left + 18f, centerY, labelColour);
     }
 
-    private boolean overAction(int x, int width, int mouseX, int mouseY) {
-        return mouseX >= x && mouseX <= x + width && mouseY >= actionY && mouseY <= actionY + ACTION_HEIGHT;
+    private boolean overAction(int x, int y, int width, int mouseX, int mouseY) {
+        return mouseX >= x && mouseX <= x + width && mouseY >= y && mouseY <= y + ACTION_HEIGHT;
     }
 
     private void renderRow(DrawContext context, Config config, int x, int y, int width, int mouseX, int mouseY, float alpha) {
@@ -198,28 +210,45 @@ public final class ConfigList {
 
         int textX = x + 24;
         if (config.name().equals(renaming)) {
-            renderField(context, textX, y, alpha);
-        } else if (config.name().equals(copied) && java.lang.System.currentTimeMillis() - copiedAt < 1600) {
-            TextRenderer.drawSmall("Config copied to clipboard", context, textX, y + 9, Theme.fade(Theme.accent, alpha));
+            renderField(context, textX, y, hit.exportX() - 6, alpha);
         } else {
+            boolean feedback = config.name().equals(copied) && java.lang.System.currentTimeMillis() - copiedAt < 1600;
+            int end = hit.exportX() - 4;
+            if (feedback) {
+                int badge = TextRenderer.smallWidth("Copied") + 22;
+                Render2D.drawRoundRect(context, end - badge, y + 2, badge, 16, 6, Theme.fade(Theme.lerp(Theme.cardSolid, Theme.accent, 0.28f), alpha));
+                Render2D.drawCheck(context, end - badge + 9, y + 10, Theme.fade(Theme.text, alpha));
+                TextRenderer.drawSmall("Copied", context, end - badge + 16, y + 9, Theme.fade(Theme.text, alpha));
+                end -= badge + 4;
+            }
             int colour = manager().isActive(config) ? Theme.accent : Theme.text;
+            context.enableScissor(textX - 1, y, end, y + ROW_HEIGHT);
             TextRenderer.drawSmall(config.name(), context, textX, y + 9, Theme.fade(colour, alpha));
+            context.disableScissor();
         }
 
         icon(context, EXPORT, hit.exportX(), y, overExport, Theme.fade(overExport ? Theme.text : Theme.muted, alpha));
         icon(context, BIN, hit.binX(), y, overBin, overBin ? Theme.fade(0xFFFF7A7A, alpha * 0.85f) : Theme.fade(Theme.muted, alpha));
     }
 
-    private void renderField(DrawContext context, int x, int y, float alpha) {
+    private void renderField(DrawContext context, int x, int y, int right, float alpha) {
+        int width = right - x + 4;
+        Render2D.drawRoundRect(context, x - 4, y + 1, width, 18, 5, Theme.fade(Theme.cardSolid, alpha));
+        Render2D.drawRoundOutline(context, x - 4, y + 1, width, 18, 5, 1, Theme.fade(Theme.accent, alpha));
+        int full = TextRenderer.smallWidth(text);
+        int caret = TextRenderer.smallWidth(text.substring(0, cursor));
+        String hint = "Enter to save";
+        int hintWidth = TextRenderer.tinyWidth(hint);
+        if (full + hintWidth + 22 < width)
+            TextRenderer.drawTiny(hint, context, right - hintWidth - 5, y + 9, Theme.fade(Theme.text, alpha * 0.8f));
+        context.enableScissor(x - 2, y + 2, right - 2, y + 18);
+        x -= Math.max(0, caret - (width - 11));
         if (highlighted && !text.isEmpty())
-            Render2D.drawRoundRect(context, x - 2, y + 4, TextRenderer.smallWidth(text) + 4, ROW_HEIGHT - 8, 3f, Theme.fade(Theme.accent, alpha * 0.35f));
-
+            Render2D.drawRoundRect(context, x - 2, y + 4, full + 4, ROW_HEIGHT - 8, 3f, Theme.fade(Theme.accent, alpha * 0.35f));
         TextRenderer.drawSmall(text, context, x, y + 9, Theme.fade(Theme.text, alpha));
-
-        if (!highlighted && java.lang.System.currentTimeMillis() / 500 % 2 == 0) {
-            int caret = x + TextRenderer.smallWidth(text.substring(0, cursor));
-            Render2D.drawRoundRect(context, caret, y + 5, 1, ROW_HEIGHT - 10, 0f, Theme.fade(Theme.text, alpha));
-        }
+        if (!highlighted && java.lang.System.currentTimeMillis() / 500 % 2 == 0)
+            Render2D.drawRoundRect(context, x + caret + 1, y + 5, 1, ROW_HEIGHT - 10, 0f, Theme.fade(Theme.text, alpha));
+        context.disableScissor();
     }
 
     private static void icon(DrawContext context, Identifier texture, int x, int y, boolean hovered, int colour) {
@@ -228,19 +257,33 @@ public final class ConfigList {
     }
 
     public boolean click(int mouseX, int mouseY) {
-        if (overAction(actionX, actionWidth, mouseX, mouseY)) {
+        if (overAction(actionX, actionY, actionWidth, mouseX, mouseY)) {
+            finishRename();
+            resetArmedAt = 0L;
+            Sounds.play(Sounds.CLICK);
+            if (manager().createNew()) {
+                selected = manager().getActiveName();
+                startRename(selected);
+                Notice.show("Created " + selected);
+            } else {
+                Notice.show("Could not create config");
+            }
+            return true;
+        }
+
+        if (overAction(rightX(), actionY, rightWidth, mouseX, mouseY)) {
             finishRename();
             save();
             return true;
         }
 
-        if (overAction(importX(), actionWidth, mouseX, mouseY)) {
+        if (overAction(actionX, secondY(), actionWidth, mouseX, mouseY)) {
             finishRename();
             importFile();
             return true;
         }
 
-        if (overAction(resetX(), resetWidth, mouseX, mouseY)) {
+        if (overAction(rightX(), secondY(), rightWidth, mouseX, mouseY)) {
             finishRename();
             reset();
             return true;
@@ -330,10 +373,7 @@ public final class ConfigList {
         lastClickAt = now;
 
         if (doubled) {
-            renaming = name;
-            text = name;
-            cursor = name.length();
-            highlighted = true;
+            startRename(name);
             Sounds.play(Sounds.CLICK);
             return true;
         }
@@ -415,6 +455,13 @@ public final class ConfigList {
         }
 
         return true;
+    }
+
+    private void startRename(String name) {
+        renaming = name;
+        text = name;
+        cursor = name.length();
+        highlighted = true;
     }
 
     private void finishRename() {

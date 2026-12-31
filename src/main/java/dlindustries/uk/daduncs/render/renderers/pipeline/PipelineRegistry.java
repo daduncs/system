@@ -119,7 +119,16 @@ public final class PipelineRegistry {
 				.withLocation(Identifier.of("system", "pipeline/lines"))
 				.withDepthTestFunction(DepthTestFunction.NO_DEPTH_TEST)
 				.build());
-		SKY_PIPELINE = build("sky", "sky", false);
+		SKY_PIPELINE = RenderPipelines.register(RenderPipeline.builder(RenderPipelines.TRANSFORMS_AND_PROJECTION_SNIPPET)
+				.withLocation(Identifier.of("system", "pipeline/sky"))
+				.withVertexShader(Identifier.of("system", "core/sky"))
+				.withFragmentShader(Identifier.of("system", "core/sky"))
+				.withVertexFormat(format(), VertexFormat.DrawMode.QUADS)
+				.withBlend(BlendFunction.TRANSLUCENT)
+				.withDepthTestFunction(DepthTestFunction.LEQUAL_DEPTH_TEST)
+				.withDepthWrite(false)
+				.withCull(false)
+				.build());
 		PICKER_PIPELINE = build("picker", "picker", false);
 		LINE_PIPELINE = build("line", "line", false);
 		SHAPE_PIPELINE = build("shape", "shape", false);

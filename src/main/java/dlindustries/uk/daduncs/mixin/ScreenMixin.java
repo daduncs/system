@@ -39,7 +39,7 @@ public class ScreenMixin {
 
 	@Inject(method = "renderBackground", at = @At("HEAD"), cancellable = true)
 	private void dontRenderBackground(DrawContext context, int mouseX, int mouseY, float delta, CallbackInfo ci) {
-		if (dlindustries.uk.daduncs.module.modules.client.ClickGUI.ours(this.client.currentScreen)) {
+		if (this.client != null && dlindustries.uk.daduncs.module.modules.client.ClickGUI.ours(this.client.currentScreen)) {
 			ci.cancel();
 		}
 	}

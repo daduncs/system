@@ -20,6 +20,5 @@
 
 package dlindustries.uk.daduncs.utils.rotation;
 
-
 public record Rotation(double yaw, double pitch) {
 }

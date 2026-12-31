@@ -63,7 +63,7 @@ public class ClientPlayerEntityMixin extends AbstractClientPlayerEntity {
 
 	@Inject(method = "dropSelectedItem", at = @At("HEAD"), cancellable = true)
 	private void beforeDrop(boolean entireStack, org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> cir) {
-		// A rejected send must not remove an item from the local inventory.
+
 		if (!dlindustries.uk.daduncs.managers.AntibanbyDaduncs.canDropNow()) cir.setReturnValue(false);
 	}
 

@@ -26,6 +26,7 @@ import dlindustries.uk.daduncs.event.events.ItemUseListener;
 import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.gui.Notice;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
+import dlindustries.uk.daduncs.managers.InputContext;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.modules.client.ClickGUI;
@@ -109,7 +110,7 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 				EncryptedString.of("Automatically hits entities with fully customizable triggers"),
 				-1,
 				Category.SWORD);
-		setTag(EncryptedString.of("bannable in swordpvp"));
+		setTag(EncryptedString.of("bannable"));
 		addSettings(enableSwords, enableAxes, enableMaces, enableOthers,
 				swordClick, axeClick, maceClick, otherClick,
 				swordDelay, axeDelay, maceDelay,
@@ -141,6 +142,11 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 		try {
 			if (mc.player == null || !mc.player.isAlive() || mc.player.isSpectator()
 					|| mc.currentScreen != null || mc.getOverlay() != null || !mc.isWindowFocused()) return;
+
+			if (mc.interactionManager == null || mc.interactionManager.isBreakingBlock()
+					|| dlindustries.uk.daduncs.utils.rotation.SilentRot.on()
+					|| ((dlindustries.uk.daduncs.mixin.MinecraftClientAccessor) mc).getAttackCooldown() > 0
+					|| !AntibanbyDaduncs.canAttackNow()) return;
 
 			HitManager hitManager = HitManager.getInstance();
 			if (hitManager != null && hitManager.isEnabled() && hitManager.isSlamActive()) {
@@ -224,7 +230,7 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 
 	private void handleAttack(range delaySetting, boolean isMace, boolean enforceCrit) {
 
-		if (!AntibanbyDaduncs.canAttackNow()) {
+		if (mc.player.getMainHandStack().contains(DataComponentTypes.PIERCING_WEAPON) || !AntibanbyDaduncs.canAttackNow()) {
 			return;
 		}
 
@@ -286,21 +292,21 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 				maceSwap.handleAttack(entity);
 			}
 
-			if (!AntibanbyDaduncs.canAttackNow()) {
+			if (mc.player.getMainHandStack().contains(DataComponentTypes.PIERCING_WEAPON) || !AntibanbyDaduncs.canAttackNow()) {
 				return;
 			}
 
 			boolean holdingMace = isMace || (maceSwap != null && maceSwap.isEnabled() && maceSwap.isSwapActive());
 			isMaceAttack = holdingMace;
 			try {
-				WorldUtils.hitEntity(entity, true);
+				if (!WorldUtils.hitEntity(entity, true)) return;
 			} finally {
 				isMaceAttack = false;
 			}
 
 			int baseDelay = delaySetting.getRandomValueInt();
 			if (!isMace && ClickGUI.randomisedTiming.getValue()) {
-				int var = (int) ClickGUI.VARIANCE;
+				int var = ClickGUI.variance.getValueInt();
 				if (var > 0) {
 					baseDelay += (int) ((Math.random() * 2 - 1) * var);
 				}
@@ -361,7 +367,7 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 		MaceSwap maceSwap = MaceSwap.getInstance();
 		if (maceSwap != null && maceSwap.isEnabled() && maceSwap.isSwapActive()) return;
 
-		if (AntibanbyDaduncs.isAttackSent() || (!dlindustries.uk.daduncs.managers.InputContext.isVanillaAttack()
+		if (AntibanbyDaduncs.isAttackSent() || (!event.manual
 				&& !isMousePressed(GLFW.GLFW_MOUSE_BUTTON_LEFT))) {
 			event.cancel();
 		}
@@ -399,8 +405,11 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 	@Override
 	public void onItemUse(ItemUseEvent event) {
 		if (mc.player == null) return;
-		if (useShield.getValue() && mc.player.getOffHandStack().isOf(Items.SHIELD)
-				&& !dlindustries.uk.daduncs.managers.InputContext.isModuleUse()) return;
+		if (!InputContext.isModuleUse()) {
+
+			if (mc.player.getMainHandStack().contains(DataComponentTypes.PIERCING_WEAPON)) return;
+			if (useShield.getValue() && mc.player.getOffHandStack().isOf(Items.SHIELD)) return;
+		}
 
 		if (AntibanbyDaduncs.isAttackSent()) {
 			event.cancel();

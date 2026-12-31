@@ -28,7 +28,6 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-
 @Mixin(ItemStack.class)
 public class ItemStackMixin {
 
@@ -44,8 +43,7 @@ public class ItemStackMixin {
 	@Inject(method = "useOnBlock", at = @At("RETURN"))
 	private void afterItemUseOnBlock(net.minecraft.item.ItemUsageContext context,
 			CallbackInfoReturnable<net.minecraft.util.ActionResult> cir) {
-		// A successful block callback (for example opening a chest) is not item use.
-		// Only this item callback can complete an item-on-block request.
+
 		dlindustries.uk.daduncs.managers.InputContext.recordItemResult(
 				context.getHand(), system$usedOnBlock.getRegistryEntry().registryKey(), cir.getReturnValue());
 	}

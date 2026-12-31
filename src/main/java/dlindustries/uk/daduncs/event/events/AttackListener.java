@@ -29,6 +29,7 @@ public interface AttackListener extends Listener {
 	void onAttack(AttackEvent event);
 
 	class AttackEvent extends CancellableEvent<AttackListener> {
+		public final boolean manual = dlindustries.uk.daduncs.managers.InputContext.isVanillaAttack();
 
 		@Override
 		public void fire(ArrayList<AttackListener> listeners) {

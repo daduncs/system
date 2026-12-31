@@ -62,23 +62,28 @@ public final class Nametags extends Module implements HudListener, PacketReceive
 	private static final int PAD = 4;
 	private static final int GAP = 4;
 	private static final int ICON = 10;
+	private static final int HEART_SPACE = 11;
 	private static final float ROUND = 5f;
 	private static final int ITEM = 16;
 	private static final int EFFECT = 9;
 
 	private final mode<Mode> mode = new mode<>(EncryptedString.of("Mode"), Mode.Default, Mode.class);
-	private final bool health = new bool(EncryptedString.of("Health"), true);
-	private final bool pops = new bool(EncryptedString.of("Totem Pops"), true).setVisibility(() -> !mode.isMode(Mode.Dsy3));
+	private final bool health = new bool(EncryptedString.of("Health"), true).setVisibility(() -> !mode.isMode(Mode.Vanilla));
+	private final bool healthIcon = new bool(EncryptedString.of("Health Heart"), false)
+			.setVisibility(() -> !mode.isMode(Mode.Vanilla) && health.getValue());
+	private final bool pops = new bool(EncryptedString.of("Totem Pops"), true).setVisibility(() -> !mode.isMode(Mode.Dsy3) && !mode.isMode(Mode.Vanilla));
 	private final bool distance = new bool(EncryptedString.of("Distance"), true).setVisibility(() -> mode.isMode(Mode.Dsy3));
 	private final bool ping = new bool(EncryptedString.of("Ping"), true).setVisibility(() -> mode.isMode(Mode.Dsy3));
 	private final bool enchants = new bool(EncryptedString.of("Enchants"), true).setVisibility(() -> mode.isMode(Mode.Dsy3));
 	private final bool effects = new bool(EncryptedString.of("Effects"), true).setVisibility(() -> mode.isMode(Mode.Dsy3));
 	private final bool hideSneaking = new bool(EncryptedString.of("Hide Sneaking"), false).setVisibility(() -> mode.isMode(Mode.Dsy3));
-	private final bool armor = new bool(EncryptedString.of("Armor"), true);
-	private final bool held = new bool(EncryptedString.of("Held Items"), true);
+	private final bool armor = new bool(EncryptedString.of("Armor"), true).setVisibility(() -> !mode.isMode(Mode.Vanilla));
+	private final bool held = new bool(EncryptedString.of("Held Items"), true).setVisibility(() -> !mode.isMode(Mode.Vanilla));
 	private final bool outline = new bool(EncryptedString.of("Outline"), true).setVisibility(() -> mode.isMode(Mode.Default) || mode.isMode(Mode.Gay));
 	private final number size = new number(EncryptedString.of("Size"), 50, 200, 100, 5);
-	private final bool stayFixed = new bool(EncryptedString.of("Stay Fixed"), false);
+	private final bool stayFixed = new bool(EncryptedString.of("Stay Fixed"), false).setVisibility(() -> !mode.isMode(Mode.Vanilla));
+
+	private static final ThreadLocal<Float> ACTIVE_VANILLA_SCALE = ThreadLocal.withInitial(() -> 1f);
 
 	private final Map<Integer, Integer> popped = new HashMap<>();
 	private final ItemStack totem = new ItemStack(Items.TOTEM_OF_UNDYING);
@@ -92,7 +97,7 @@ public final class Nametags extends Module implements HudListener, PacketReceive
 				EncryptedString.of("self explanatory."),
 				-1,
 				Category.RENDER);
-		addSettings(mode, outline, health, pops, distance, ping, armor, held, enchants, effects, hideSneaking, size, stayFixed);
+		addSettings(mode, outline, health, healthIcon, pops, distance, ping, armor, held, enchants, effects, hideSneaking, size, stayFixed);
 	}
 
 	@Override
@@ -111,9 +116,41 @@ public final class Nametags extends Module implements HudListener, PacketReceive
 	}
 
 	public static boolean hidesVanilla() {
-		Nametags module = System.INSTANCE.getModuleManager().getModule(Nametags.class);
+		Nametags module = System.INSTANCE != null && System.INSTANCE.getModuleManager() != null
+				? System.INSTANCE.getModuleManager().getModule(Nametags.class)
+				: null;
 
-		return module != null && module.isEnabled();
+		return module != null && module.isEnabled() && !module.mode.isMode(Mode.Vanilla);
+	}
+
+	public static boolean isVanillaActive() {
+		Nametags module = System.INSTANCE != null && System.INSTANCE.getModuleManager() != null
+				? System.INSTANCE.getModuleManager().getModule(Nametags.class)
+				: null;
+
+		return module != null && module.isEnabled() && module.mode.isMode(Mode.Vanilla);
+	}
+
+	public static float vanillaScale() {
+		Nametags module = System.INSTANCE != null && System.INSTANCE.getModuleManager() != null
+				? System.INSTANCE.getModuleManager().getModule(Nametags.class)
+				: null;
+
+		return module != null && module.isEnabled() && module.mode.isMode(Mode.Vanilla)
+				? module.size.getValueFloat() / 100f
+				: 1f;
+	}
+
+	public static void beginVanillaLabel() {
+		ACTIVE_VANILLA_SCALE.set(vanillaScale());
+	}
+
+	public static void endVanillaLabel() {
+		ACTIVE_VANILLA_SCALE.set(1f);
+	}
+
+	public static float activeVanillaScale() {
+		return ACTIVE_VANILLA_SCALE.get();
 	}
 
 	public static boolean hidesServerTag(Entity entity) {
@@ -154,7 +191,7 @@ public final class Nametags extends Module implements HudListener, PacketReceive
 
 	@Override
 	public void onRenderHud(HudEvent event) {
-		if (mc.player == null || mc.world == null) return;
+		if (mc.player == null || mc.world == null || mode.isMode(Mode.Vanilla)) return;
 
 		if (mc.world != world) {
 			popped.clear();
@@ -192,7 +229,7 @@ public final class Nametags extends Module implements HudListener, PacketReceive
 		int pad = vanilla ? 2 : PAD;
 		int height = vanilla ? 11 : HEIGHT;
 		int width = pad + width(name, true) + pad;
-		if (health.getValue()) width += width(hp, false) + GAP;
+		if (health.getValue()) width += width(hp, false) + GAP + (healthIcon.getValue() ? HEART_SPACE : 0);
 		if (showPops) width += GAP + ICON + 1 + width(popText, false);
 
 		Matrix3x2fStack matrices = context.getMatrices();
@@ -212,6 +249,10 @@ public final class Nametags extends Module implements HudListener, PacketReceive
 		if (!vanilla) matrices.translate(0f, -0.5f);
 
 		if (health.getValue()) {
+			if (healthIcon.getValue()) {
+				heart(context, cursor, middle, Theme.lerp(Theme.accent, Theme.text, 0.3f));
+				cursor += HEART_SPACE;
+			}
 			text(context, hp, cursor, middle, vanilla ? 0xFF55FF55 : Theme.accent, false);
 			cursor += width(hp, false) + GAP;
 		}
@@ -231,6 +272,14 @@ public final class Nametags extends Module implements HudListener, PacketReceive
 		drawItems(context, player, top - 2);
 
 		matrices.popMatrix();
+	}
+
+	private static void heart(DrawContext context, int x, int y, int color) {
+		Render2D.drawRoundRect(context, x + 1, y - 3, 2, 1, 0, color);
+		Render2D.drawRoundRect(context, x + 5, y - 3, 2, 1, 0, color);
+		Render2D.drawRoundRect(context, x, y - 2, 8, 3, 0, color);
+		for (int i = 1; i <= 3; i++)
+			Render2D.drawRoundRect(context, x + i, y + i, 8 - 2 * i, 1, 0, color);
 	}
 
 	private void background(DrawContext context, int left, int top, int width, int height) {
@@ -320,7 +369,8 @@ public final class Nametags extends Module implements HudListener, PacketReceive
 			colors.add(0xFF55FF55);
 		}
 
-		int width = mc.textRenderer.getWidth(String.join(" ", parts));
+		boolean showHeart = health.getValue() && healthIcon.getValue();
+		int width = mc.textRenderer.getWidth(String.join(" ", parts)) + (showHeart ? HEART_SPACE : 0);
 		int space = mc.textRenderer.getWidth(" ");
 
 		Matrix3x2fStack matrices = context.getMatrices();
@@ -332,6 +382,10 @@ public final class Nametags extends Module implements HudListener, PacketReceive
 
 		int cursor = -width / 2;
 		for (int i = 0; i < parts.size(); i++) {
+			if (showHeart && i == parts.size() - 1) {
+				heart(context, cursor, -6, colors.get(i));
+				cursor += HEART_SPACE;
+			}
 			context.drawText(mc.textRenderer, parts.get(i), cursor, -10, colors.get(i), true);
 			cursor += mc.textRenderer.getWidth(parts.get(i)) + space;
 		}

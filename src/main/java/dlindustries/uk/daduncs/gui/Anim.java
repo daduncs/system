@@ -64,12 +64,15 @@ public final class Anim {
 	}
 
 	public void update(float unused) {
+		updateWithSpeed(target > value ? system : fall);
+	}
+
+	public void updateWithSpeed(float speed) {
 		if (done()) {
 			value = target;
 			return;
 		}
 
-		float speed = target > value ? system : fall;
 		value += (target - value) * (1f - (float) Math.exp(-speed * Frame.delta()));
 	}
 

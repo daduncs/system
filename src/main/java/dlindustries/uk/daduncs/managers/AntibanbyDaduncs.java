@@ -30,6 +30,7 @@ import net.minecraft.network.packet.s2c.play.PlayerRespawnS2CPacket;
 import net.minecraft.network.packet.s2c.play.PositionFlag;
 import net.minecraft.network.packet.s2c.play.UpdateSelectedSlotS2CPacket;
 import net.minecraft.util.Hand;
+import net.minecraft.util.math.BlockPos;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -42,30 +43,73 @@ public final class AntibanbyDaduncs {
 	private static final AtomicBoolean blockPlaceMainSentInTick = new AtomicBoolean(false);
 	private static final AtomicBoolean blockPlaceOffSentInTick = new AtomicBoolean(false);
 	private static final AtomicBoolean entityInteractSentInTick = new AtomicBoolean(false);
+	private static final AtomicBoolean entityInteractOffSentInTick = new AtomicBoolean(false);
 	private static final AtomicBoolean inventoryActionSentInTick = new AtomicBoolean(false);
 	private static final AtomicBoolean releasingSentInTick = new AtomicBoolean(false);
 	private static final AtomicBoolean diggingSentInTick = new AtomicBoolean(false);
 	private static final AtomicBoolean digStartStopSentInTick = new AtomicBoolean(false);
+	private static final AtomicBoolean digProgressSentInTick = new AtomicBoolean(false);
 	private static final AtomicBoolean useItemMainSentInTick = new AtomicBoolean(false);
 	private static final AtomicBoolean useItemOffSentInTick = new AtomicBoolean(false);
+	private static final AtomicBoolean moduleUseMainSentInTick = new AtomicBoolean(false);
+	private static final AtomicBoolean moduleUseOffSentInTick = new AtomicBoolean(false);
 	private static final AtomicBoolean droppingSentInTick = new AtomicBoolean(false);
-	// Offhand swaps can precede vanilla actions; do not treat them as attacks.
+	private static final AtomicBoolean swapHandsSentInTick = new AtomicBoolean(false);
+	private static final AtomicBoolean slotSentInTick = new AtomicBoolean(false);
+
 	private static final AtomicBoolean pendingAttackSwing = new AtomicBoolean(false);
 	private static boolean dropInputPending;
 	private static boolean swapHandsInputPending;
-	private static boolean inventoryOpenReserved;
+	private enum InventoryOpen { NONE, MANUAL, DEFERRED, DEFERRED_INPUT }
+	private static InventoryOpen inventoryOpen = InventoryOpen.NONE;
 
-	/** DHand reserves the rest of this tick after its priority listener runs. */
-	public static void reserveInventoryOpen() { inventoryOpenReserved = true; }
-	public static boolean isInventoryOpenReserved() { return inventoryOpenReserved; }
+	private static boolean nextTickInventoryClick;
+
+	public static void reserveNextTickInventoryClick() {
+		nextTickInventoryClick = true;
+	}
+
+	public static void reserveInventoryOpen() {
+		if (inventoryOpen == InventoryOpen.NONE) inventoryOpen = InventoryOpen.MANUAL;
+	}
+
+	public static void reserveDeferredInventoryOpen() { inventoryOpen = InventoryOpen.DEFERRED; }
+	public static void onDeferredInventoryInput() {
+		// Only the pass that actually consumed Inventory retains its queued clicks.
+		if (inventoryOpen == InventoryOpen.DEFERRED) inventoryOpen = InventoryOpen.DEFERRED_INPUT;
+	}
+	public static boolean isInventoryOpenReserved() { return inventoryOpen != InventoryOpen.NONE; }
+
+	// Manual E reserves the tick against modules. Vanilla still syncs the
+	// wheel before opening and processes queued clicks on the new screen.
+	private static boolean inventoryBlocksInput() {
+		if (inventoryOpen == InventoryOpen.DEFERRED_INPUT) {
+			return MinecraftClient.getInstance().currentScreen != null || InputContext.isModuleUse()
+					|| !(InputContext.isVanillaAttack() || InputContext.isVanillaUse());
+		}
+		if (inventoryOpen != InventoryOpen.MANUAL) return isInventoryOpenReserved();
+		if (InputContext.isVanillaSlotSync()) return false;
+		return inputScreen == null || MinecraftClient.getInstance().currentScreen != inputScreen
+				|| InputContext.isModuleUse() || !(InputContext.isVanillaAttack() || InputContext.isVanillaUse());
+	}
 	private static final AtomicBoolean pendingDropSwing = new AtomicBoolean(false);
 	private static final AtomicBoolean pendingDigSwing = new AtomicBoolean(false);
+	private static boolean airSwingSentInTick;
+	private static boolean nativeAirSwing;
+	private static int syncingKeySlot = -1;
+	private static int numberKeySlot = -1;
+	private static net.minecraft.client.gui.screen.Screen inputScreen;
+	private static BlockPos nativeDigStart;
+	private static boolean nativeReleaseInTick;
+	private static boolean nonNativeUseInTick;
 	private static final AtomicBoolean swingSentInTick = new AtomicBoolean(false);
 	private static final AtomicBoolean suppressedActionInTick = new AtomicBoolean(false);
 	private static volatile net.minecraft.util.hit.BlockHitResult lastPlaceMainHit = null;
 	private static volatile net.minecraft.util.hit.BlockHitResult lastPlaceOffHit = null;
+	private static final AtomicInteger lastInteractEntityId = new AtomicInteger(-1);
 	private static final AtomicInteger pendingSlot = new AtomicInteger(-1);
 	private static final AtomicInteger lastSentSlot = new AtomicInteger(-1);
+	private static final AtomicInteger serverSelectedSlot = new AtomicInteger(-1);
 	private static boolean mainItemFallsThrough;
 	private static Hand pendingUseSwing;
 
@@ -77,7 +121,38 @@ public final class AntibanbyDaduncs {
 	private static final AtomicBoolean tickEnded = new AtomicBoolean(false);
 	private static final AtomicBoolean inTick = new AtomicBoolean(false);
 
+	private static int preTickSelectedSlot = -1;
+	private static boolean preTickSelectedSlotActive = false;
+	private static net.minecraft.entity.player.PlayerEntity preTickPlayer = null;
+
 	private AntibanbyDaduncs() {}
+
+	public static void capturePreTickSlot(net.minecraft.entity.player.PlayerEntity player) {
+		if (player == null) {
+			clearPreTickSlot();
+			return;
+		}
+		preTickPlayer = player;
+		preTickSelectedSlot = player.getInventory().getSelectedSlot();
+		preTickSelectedSlotActive = true;
+	}
+
+	public static void clearPreTickSlot() {
+		preTickSelectedSlotActive = false;
+		preTickSelectedSlot = -1;
+		preTickPlayer = null;
+	}
+
+	public static int getPreTickSlot(net.minecraft.entity.player.PlayerInventory inventory) {
+		if (!preTickSelectedSlotActive || inventory == null || inventory.player != preTickPlayer) {
+			return -1;
+		}
+		return preTickSelectedSlot;
+	}
+
+	public static boolean isWindowReady(MinecraftClient mc) {
+		return mc == null || mc.isWindowFocused();
+	}
 
 	public static boolean isAttackSent() {
 		return attackSentInTick.get();
@@ -95,23 +170,22 @@ public final class AntibanbyDaduncs {
 		return tickEnded.get();
 	}
 
+	public static boolean isSlotSent() {
+		return slotSentInTick.get();
+	}
+
 	public static boolean isSlotPending() {
 		return pendingSlot.get() != -1;
 	}
 
 	private static boolean isHoldingPiercingWeapon() {
 		MinecraftClient mc = MinecraftClient.getInstance();
-		if (mc.player == null) {
+		if (mc == null || mc.player == null) {
 			return false;
 		}
-		if (mc.player.getMainHandStack().contains(DataComponentTypes.PIERCING_WEAPON)) {
-			return true;
-		}
-		int serverSlot = lastSentSlot.get();
-		if (serverSlot >= 0 && serverSlot < 9) {
-			return mc.player.getInventory().getStack(serverSlot).contains(DataComponentTypes.PIERCING_WEAPON);
-		}
-		return false;
+		int slot = lastSentSlot.get();
+		var stack = slot >= 0 && slot < 9 ? mc.player.getInventory().getStack(slot) : mc.player.getMainHandStack();
+		return stack.contains(DataComponentTypes.PIERCING_WEAPON);
 	}
 
 	public static int getPendingSlot() {
@@ -123,7 +197,7 @@ public final class AntibanbyDaduncs {
 	}
 
 	public static boolean isActionSent() {
-		return inventoryOpenReserved || actionSentInTick.get();
+		return isInventoryOpenReserved() || actionSentInTick.get();
 	}
 
 	public static boolean isEntityInteractSent() {
@@ -167,19 +241,89 @@ public final class AntibanbyDaduncs {
 		return inTick.get() && !movementSentInTick.get() && !tickEnded.get();
 	}
 
+	public static void onNumberKeySelection(int slot) {
+		numberKeySlot = slot;
+	}
+
+	// Opening a screen resets Swap and Drop, but Attack and Use are toggle-capable
+	// bindings and retain their queued clicks for the rest of this input pass.
+	public static void onInputScreen(net.minecraft.client.gui.screen.Screen screen) {
+		inputScreen = screen;
+		reserveInventoryKeys(false, false);
+	}
+
+	public static boolean queuedScreenAttack(net.minecraft.client.gui.screen.Screen screen) {
+		return screen != null && screen == inputScreen && InputContext.isVanillaAttack();
+	}
+
+	private static boolean canSyncNumberKey(int slot) {
+		if (slot < 0 || slot != numberKeySlot || !InputContext.isNativeInteraction() || hasPendingInventoryKey())
+			return false;
+
+		// After an instant break, queued Use can be the first vanilla call
+		// that syncs the number key. Ongoing mining still blocks that Use.
+		// Changing tools while re-clicking can abort the old break and start
+		// its replacement in one click, before held mining syncs the slot.
+		boolean restarting = InputContext.isDigRestart() && !digStartStopSentInTick.get()
+				&& !blockActionSentInTick.get();
+		boolean afterDigStart = !digProgressSentInTick.get() && (restarting || (nativeDigStart != null
+				&& (InputContext.isVanillaMining() || (InputContext.isVanillaUse() && !digBlocksUse()))));
+		// A miss does not sync the hotbar. The player's queued Use can be
+		// the first operation that needs the newly selected slot.
+		return (afterDigStart || queuedUseAfterMiss() || !actionSentInTick.get()
+				|| swapHandsSentInTick.get() || droppingSentInTick.get())
+				&& canProcessInventoryKey(afterDigStart, true);
+	}
+
+	private static boolean queuedUseAfterMiss() {
+		return nativeAirSwing && InputContext.isVanillaUse() && !nonNativeUseInTick;
+	}
+
+	public static boolean hasBlockedPendingSlotSync() {
+		if (!gameplayInput) return false;
+		MinecraftClient mc = MinecraftClient.getInstance();
+		if (mc == null || mc.player == null || mc.interactionManager == null
+				|| !(mc.interactionManager instanceof dlindustries.uk.daduncs.mixin.ClientPlayerInteractionManagerAccessor accessor)) {
+			return false;
+		}
+		int selectedSlot = mc.player.getInventory().getSelectedSlot();
+		if (selectedSlot == accessor.getLastSelectedSlot() || lastSentSlot.get() == selectedSlot) {
+			return false;
+		}
+		return ((slotSentInTick.get() || actionSentInTick.get()) && !canSyncNumberKey(selectedSlot))
+				|| movementSentInTick.get() || tickEnded.get() || !inTick.get()
+				|| inventoryBlocksInput() || hasPendingInventoryKey()
+				|| (mc.currentScreen != null && !queuedSelection(selectedSlot))
+				|| mc.getOverlay() != null || !isWindowReady(mc);
+	}
+
+	private static boolean queuedSelection(int slot) {
+		return slot >= 0 && slot == numberKeySlot && inputScreen != null
+				&& MinecraftClient.getInstance().currentScreen == inputScreen
+				&& (InputContext.isVanillaUse() || InputContext.isVanillaAttack() || InputContext.isVanillaRelease());
+	}
+
 	private static boolean canStartWorldAction() {
-		return beforeMovement() && !inventoryOpenReserved && !hasPendingInventoryKey() && !isSlotPending();
+		return beforeMovement() && !inventoryBlocksInput() && !hasPendingInventoryKey()
+				&& !isSlotPending() && !hasBlockedPendingSlotSync();
 	}
 
 	public static boolean canDropNow() {
-		if (!gameplayInput) return true;
-		return beforeMovement() && !isSlotPending() && !attackSentInTick.get() && !blockActionSentInTick.get()
+		return !gameplayInput || canProcessInventoryKey(false, false);
+	}
+
+	private static boolean canProcessInventoryKey(boolean afterDigStart, boolean syncingSelection) {
+		MinecraftClient mc = MinecraftClient.getInstance();
+		return beforeMovement() && (!airSwingSentInTick || (syncingSelection && queuedUseAfterMiss()))
+				&& !inventoryBlocksInput()
+				&& (mc == null || mc.currentScreen == null || (syncingSelection && queuedSelection(numberKeySlot)))
+				&& !isSlotPending() && !attackSentInTick.get()
 				&& !entityInteractSentInTick.get() && !inventoryActionSentInTick.get()
-				&& !releasingSentInTick.get() && !diggingSentInTick.get()
+				&& !releasingSentInTick.get()
+				&& (afterDigStart || (!blockActionSentInTick.get() && !diggingSentInTick.get()))
 				&& !useItemMainSentInTick.get() && !useItemOffSentInTick.get();
 	}
 
-	/** Minecraft reads swap-hands before drop. Both may run in the same tick. */
 	public static boolean canSwapHandsNow() {
 		return !gameplayInput || (canDropNow() && !droppingSentInTick.get());
 	}
@@ -190,7 +334,9 @@ public final class AntibanbyDaduncs {
 
 	public static boolean canSwapSlotNow() {
 		MinecraftClient mc = MinecraftClient.getInstance();
-		return canStartWorldAction() && !actionSentInTick.get() && mc.currentScreen == null;
+		boolean inputReady = mc == null || (mc.currentScreen == null && mc.getOverlay() == null && isWindowReady(mc)
+				&& (mc.player == null || (!mc.player.isSpectator() && mc.player.isAlive() && !mc.player.isDead())));
+		return canStartWorldAction() && !actionSentInTick.get() && !slotSentInTick.get() && inputReady;
 	}
 
 	public static boolean canAttackNow() {
@@ -203,17 +349,19 @@ public final class AntibanbyDaduncs {
 
 	public static boolean canSwingAirNow() {
 		if (!gameplayInput) return true;
+		boolean repeatedBlockClick = InputContext.isVanillaAttack() && nativeDigStart != null;
 		return canStartWorldAction()
 				&& (InputContext.isVanillaAttack() || !attackSentInTick.get())
 				&& !blockPlaceMainSentInTick.get()
 				&& !blockPlaceOffSentInTick.get()
-				&& !digStartStopSentInTick.get()
+				&& (repeatedBlockClick || !digStartStopSentInTick.get())
 				&& !entityInteractSentInTick.get()
 				&& !inventoryActionSentInTick.get()
 				&& !releasingSentInTick.get()
-				&& !diggingSentInTick.get()
+				&& (repeatedBlockClick || !diggingSentInTick.get())
 				&& !useItemMainSentInTick.get()
 				&& !useItemOffSentInTick.get()
+				&& !suppressedActionInTick.get()
 				&& (InputContext.isVanillaAttack() || !swingSentInTick.get());
 	}
 
@@ -236,17 +384,29 @@ public final class AntibanbyDaduncs {
 	private static boolean canBlockActionNow(Hand hand) {
 		return canStartWorldAction()
 				&& !entityInteractSentInTick.get() && !inventoryActionSentInTick.get()
-				&& !releasingSentInTick.get() && !diggingSentInTick.get()
+				&& !releasingSentInTick.get() && !digBlocksUse()
 				&& canFollowItemUse(hand);
 	}
 
+	// A queued Use still runs when a manual attack broke the block instantly.
+	private static boolean digBlocksUse() {
+		if (!diggingSentInTick.get()) return false;
+		if (nativeDigStart == null || !InputContext.isVanillaUse()) return true;
+		MinecraftClient mc = MinecraftClient.getInstance();
+		return mc.interactionManager == null || mc.interactionManager.isBreakingBlock();
+	}
+
 	private static boolean canFollowItemUse(Hand hand) {
+		if (hand == Hand.MAIN_HAND && InputContext.offhandStarted(
+				blockPlaceOffSentInTick.get() || entityInteractOffSentInTick.get())) return false;
 		return !usedHand(Hand.OFF_HAND) && (!usedHand(Hand.MAIN_HAND)
 				|| (hand == Hand.OFF_HAND && mainItemFallsThrough));
 	}
 
 	private static boolean usedHand(Hand hand) {
-		return InputContext.usedHand(hand, hand == Hand.MAIN_HAND ? useItemMainSentInTick.get() : useItemOffSentInTick.get());
+		return InputContext.usedHand(hand,
+				hand == Hand.MAIN_HAND ? useItemMainSentInTick.get() : useItemOffSentInTick.get(),
+				hand == Hand.MAIN_HAND ? moduleUseMainSentInTick.get() : moduleUseOffSentInTick.get());
 	}
 
 	public static boolean shouldSwing(net.minecraft.util.ActionResult result) {
@@ -255,36 +415,109 @@ public final class AntibanbyDaduncs {
 	}
 
 	public static void onInteractionResult(Hand hand, net.minecraft.util.ActionResult result, boolean itemUse) {
+		onInteractionResult(hand, result, itemUse, null);
+	}
+
+	public static void onInteractionResult(Hand hand, net.minecraft.util.ActionResult result, boolean itemUse, net.minecraft.item.Item usedItem) {
 		InputContext.recordResult(result);
+		// A cooling pearl can pass a shared click to the offhand. Once
+		// either hand accepts it, the pending press has been served.
+		if (result.isAccepted() && InputContext.isVanillaUse()) {
+			var system = dlindustries.uk.daduncs.System.INSTANCE;
+			if (system != null && system.getModuleManager() != null) {
+				var pearl = system.getModuleManager().getModule(dlindustries.uk.daduncs.module.modules.misc.KeyPearl.class);
+				if (pearl != null && pearl.isEnabled()) pearl.onSharedUseAccepted(usedItem == net.minecraft.item.Items.ENDER_PEARL);
+			}
+		}
 		if (itemUse && hand == Hand.MAIN_HAND) mainItemFallsThrough = !(result instanceof net.minecraft.util.ActionResult.Success);
 		if (shouldSwing(result)) pendingUseSwing = hand;
+	}
+
+	public static boolean canStartItemUseNow() {
+		if (!gameplayInput) return true;
+
+		if (moduleUseMainSentInTick.get() || moduleUseOffSentInTick.get()) return false;
+		return canStartWorldAction()
+				&& !inventoryActionSentInTick.get()
+				&& !digBlocksUse()
+				&& !releasingSentInTick.get();
 	}
 
 	public static boolean canUseItemNow(Hand hand) {
 		if (!gameplayInput) return true;
 		if (!canStartWorldAction()
 				|| inventoryActionSentInTick.get() || releasingSentInTick.get()
-				|| diggingSentInTick.get()) {
+				|| digBlocksUse()) {
 			return false;
 		}
 		return canFollowItemUse(hand);
 	}
 
-	// These checks also run before vanilla changes predicted inventory/world state.
 	public static boolean canInventoryActionNow() {
 		if (!gameplayInput) return true;
-		return !inTick.get() || (!hasPendingInventoryKey() && !movementSentInTick.get()
+		if (!inTick.get()) {
+			MinecraftClient mc = MinecraftClient.getInstance();
+			return mc == null || mc.currentScreen != null;
+		}
+		return !airSwingSentInTick && !hasPendingInventoryKey() && !movementSentInTick.get()
 				&& !attackSentInTick.get() && !blockActionSentInTick.get()
 				&& !entityInteractSentInTick.get() && !diggingSentInTick.get()
-				&& !droppingSentInTick.get());
+				&& !droppingSentInTick.get() && !swapHandsSentInTick.get()
+				&& !inventoryActionSentInTick.get() && !releasingSentInTick.get()
+				&& !useItemMainSentInTick.get() && !useItemOffSentInTick.get();
+	}
+
+	public static boolean canClickSlotNow() {
+		if (!gameplayInput) return true;
+		MinecraftClient mc = MinecraftClient.getInstance();
+		if (mc != null && mc.currentScreen == null) return false;
+		return canInventoryActionNow();
+	}
+
+	public static void onSuppressedAction() {
+		if (gameplayInput && inTick.get()) {
+			suppressedActionInTick.set(true);
+		}
 	}
 
 	public static boolean canStartStopDigNow() {
+		return canDig(false);
+	}
+
+	public static boolean canHandleBlockInput(BlockPos pos) {
+		return canDig(nativeDigStart != null && nativeDigStart.equals(pos) && InputContext.isVanillaMining());
+	}
+
+	private static boolean canDig(boolean continuing) {
 		if (!gameplayInput) return true;
-		return canStartWorldAction() && !attackSentInTick.get() && !blockPlaceMainSentInTick.get()
-				&& !blockPlaceOffSentInTick.get() && !digStartStopSentInTick.get()
+		// Vanilla processes held mining after Use and checks active item use itself.
+		boolean heldAfterUse = InputContext.isHeldMining() && !nonNativeUseInTick;
+		return canStartWorldAction() && !attackSentInTick.get()
+				&& (heldAfterUse || (!isBlockPlaceSent() && !isUseItemSent()))
+				&& (continuing || !digStartStopSentInTick.get()) && !digProgressSentInTick.get()
 				&& !entityInteractSentInTick.get() && !inventoryActionSentInTick.get()
-				&& !releasingSentInTick.get() && !useItemMainSentInTick.get() && !useItemOffSentInTick.get();
+				&& (!releasingSentInTick.get() || (nativeReleaseInTick && InputContext.isHeldMining()));
+	}
+
+	public static boolean canUpdateDigProgressNow() {
+		return canStartStopDigNow();
+	}
+
+	public static void onAttackBlockAccepted() {
+		if (inTick.get()) {
+			pendingDigSwing.set(true);
+			suppressedActionInTick.set(false);
+		}
+	}
+
+	public static void onDigProgressAccepted() {
+		if (inTick.get()) {
+			digProgressSentInTick.set(true);
+			diggingSentInTick.set(true);
+			actionSentInTick.set(true);
+			pendingDigSwing.set(true);
+			suppressedActionInTick.set(false);
+		}
 	}
 
 	public static boolean canInteractEntityNow() {
@@ -298,14 +531,29 @@ public final class AntibanbyDaduncs {
 				&& !diggingSentInTick.get() && canFollowItemUse(hand);
 	}
 
+	public static boolean canInteractEntityNow(Hand hand, net.minecraft.entity.Entity target) {
+		if (!gameplayInput) return true;
+		if (!canInteractEntityNow(hand)) return false;
+		int prevId = lastInteractEntityId.get();
+		return !entityInteractSentInTick.get() || target == null || prevId == -1 || target.getId() == prevId;
+	}
+
+	private static boolean sameBlockHit(net.minecraft.util.hit.BlockHitResult a, net.minecraft.util.hit.BlockHitResult b) {
+		return a.getBlockPos().equals(b.getBlockPos())
+				&& a.isInsideBlock() == b.isInsideBlock()
+				&& a.isAgainstWorldBorder() == b.isAgainstWorldBorder()
+				&& a.getSide() == b.getSide()
+				&& a.getPos().equals(b.getPos());
+	}
+
 	public static boolean canInteractBlockNow(Hand hand, net.minecraft.util.hit.BlockHitResult hit) {
 		if (!gameplayInput) return true;
 		if (!canBlockActionNow(hand)) return false;
 		if (hit == null || hit.getType() != net.minecraft.util.hit.HitResult.Type.BLOCK) return false;
 		var previous = hand == Hand.MAIN_HAND ? lastPlaceMainHit : lastPlaceOffHit;
-		return previous == null || (previous.getBlockPos().equals(hit.getBlockPos())
-				&& previous.isInsideBlock() == hit.isInsideBlock() && previous.isAgainstWorldBorder() == hit.isAgainstWorldBorder()
-				&& previous.getSide() == hit.getSide() && previous.getPos().equals(hit.getPos()));
+		if (previous != null && !sameBlockHit(previous, hit)) return false;
+		if (hand == Hand.OFF_HAND && lastPlaceMainHit != null && !sameBlockHit(lastPlaceMainHit, hit)) return false;
+		return true;
 	}
 
 	public static float getLastSentYaw() {
@@ -330,10 +578,17 @@ public final class AntibanbyDaduncs {
 		movementSentInTick.set(false);
 		tickEnded.set(false);
 		resetTickActions();
+		if (nextTickInventoryClick) {
+			nextTickInventoryClick = false;
+			inventoryActionSentInTick.set(true);
+			actionSentInTick.set(true);
+		}
+		dlindustries.uk.daduncs.utils.rotation.SilentRot.tickOrphanReturn(MinecraftClient.getInstance());
 		flushPendingSlot();
 	}
 
 	public static void onTickEnd() {
+		serverSelectedSlot.set(-1);
 		inTick.set(false);
 		movementSentInTick.set(true);
 		tickEnded.set(true);
@@ -341,7 +596,10 @@ public final class AntibanbyDaduncs {
 	}
 
 	private static void resetTickActions() {
-		inventoryOpenReserved = false;
+		numberKeySlot = -1;
+		inputScreen = null;
+		nativeDigStart = null;
+		inventoryOpen = InventoryOpen.NONE;
 		reserveInventoryKeys(false, false);
 		pendingDropSwing.set(false);
 		mainItemFallsThrough = false;
@@ -354,25 +612,39 @@ public final class AntibanbyDaduncs {
 		lastPlaceMainHit = null;
 		lastPlaceOffHit = null;
 		entityInteractSentInTick.set(false);
+		entityInteractOffSentInTick.set(false);
+		lastInteractEntityId.set(-1);
 		inventoryActionSentInTick.set(false);
 		releasingSentInTick.set(false);
+		nativeReleaseInTick = false;
+		nonNativeUseInTick = false;
 		diggingSentInTick.set(false);
 		digStartStopSentInTick.set(false);
+		digProgressSentInTick.set(false);
 		useItemMainSentInTick.set(false);
 		useItemOffSentInTick.set(false);
+		moduleUseMainSentInTick.set(false);
+		moduleUseOffSentInTick.set(false);
 		droppingSentInTick.set(false);
+		swapHandsSentInTick.set(false);
+		slotSentInTick.set(false);
 		pendingAttackSwing.set(false);
 		pendingDigSwing.set(false);
 		swingSentInTick.set(false);
+		airSwingSentInTick = false;
+		nativeAirSwing = false;
 		suppressedActionInTick.set(false);
 	}
 
 	public static void reset() {
+		serverSelectedSlot.set(-1);
 		gameplayInput = false;
+		nextTickInventoryClick = false;
 		inTick.set(false);
 		movementSentInTick.set(false);
 		tickEnded.set(false);
 		resetTickActions();
+		clearPreTickSlot();
 		pendingSlot.set(-1);
 		lastSentSlot.set(-1);
 		lastSentYaw = 0.0f;
@@ -380,14 +652,11 @@ public final class AntibanbyDaduncs {
 		hasSentRotation = false;
 	}
 
-	public static void onPacketReceive(Packet<?> packet) {
-		if (packet instanceof UpdateSelectedSlotS2CPacket slotPacket) {
-			lastSentSlot.set(slotPacket.slot());
-			pendingSlot.set(-1);
-		} else if (packet instanceof PlayerPositionLookS2CPacket posPacket) {
-			var relatives = posPacket.relatives();
-			float newYaw = relatives.contains(PositionFlag.Y_ROT) ? lastSentYaw + posPacket.change().yaw() : posPacket.change().yaw();
-			float newPitch = relatives.contains(PositionFlag.X_ROT) ? lastSentPitch + posPacket.change().pitch() : posPacket.change().pitch();
+	public static void onServerPositionLook(PlayerPositionLookS2CPacket packet) {
+		if (packet != null) {
+			var relatives = packet.relatives();
+			float newYaw = relatives.contains(PositionFlag.Y_ROT) ? lastSentYaw + packet.change().yaw() : packet.change().yaw();
+			float newPitch = relatives.contains(PositionFlag.X_ROT) ? lastSentPitch + packet.change().pitch() : packet.change().pitch();
 			if (Float.isFinite(newYaw)) {
 				lastSentYaw = newYaw;
 			}
@@ -395,13 +664,40 @@ public final class AntibanbyDaduncs {
 				lastSentPitch = Math.max(-90.0f, Math.min(90.0f, newPitch));
 			}
 			hasSentRotation = true;
+		}
+		onServerPositionLook();
+	}
+
+	public static void onServerPositionLook() {
+		dlindustries.uk.daduncs.utils.rotation.SilentRot.stop();
+	}
+
+	public static void onServerRespawn() {
+		serverSelectedSlot.set(-1);
+		pendingSlot.set(-1);
+		lastSentSlot.set(-1);
+		resetTickActions();
+		clearPreTickSlot();
+		hasSentRotation = false;
+		dlindustries.uk.daduncs.utils.rotation.SilentRot.stop();
+	}
+
+	public static void onServerSelectedSlot(int slot) {
+
+		serverSelectedSlot.set(slot);
+		lastSentSlot.set(-1);
+		pendingSlot.set(-1);
+	}
+
+	public static void onPacketReceive(Packet<?> packet) {
+		if (packet instanceof UpdateSelectedSlotS2CPacket slotPacket) {
+			onServerSelectedSlot(slotPacket.slot());
+		} else if (packet instanceof PlayerPositionLookS2CPacket posPacket) {
+			onServerPositionLook(posPacket);
 		} else if (packet instanceof GameJoinS2CPacket) {
 			reset();
 		} else if (packet instanceof PlayerRespawnS2CPacket) {
-			pendingSlot.set(-1);
-			lastSentSlot.set(-1);
-			resetTickActions();
-			hasSentRotation = false;
+			onServerRespawn();
 		}
 	}
 
@@ -418,7 +714,7 @@ public final class AntibanbyDaduncs {
 		}
 		if (packet instanceof PlayerActionC2SPacket actionPacket) {
 			PlayerActionC2SPacket.Action action = actionPacket.getAction();
-			// Never drop client-initiated stop/abort packets or the server stays desynced (still using/digging).
+
 			if (action == PlayerActionC2SPacket.Action.RELEASE_USE_ITEM ||
 					action == PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK) {
 				return false;
@@ -427,9 +723,22 @@ public final class AntibanbyDaduncs {
 		return true;
 	}
 
+	private static int getEntityId(PlayerInteractEntityC2SPacket packet) {
+		if (packet instanceof dlindustries.uk.daduncs.mixin.PlayerInteractEntityC2SPacketAccessor accessor) {
+			return accessor.getEntityId();
+		}
+		try {
+			var field = PlayerInteractEntityC2SPacket.class.getDeclaredField("entityId");
+			field.setAccessible(true);
+			return field.getInt(packet);
+		} catch (Exception ignored) {
+			return -1;
+		}
+	}
+
 	public static boolean filterPacket(Packet<?> packet) {
-		// Minecraft replies to a server-requested animation even between input ticks.
-		if (packet instanceof HandSwingC2SPacket swing && InputContext.consumeServerSwing(swing.getHand())) return false;
+
+		if (packet instanceof HandSwingC2SPacket swing && InputContext.consumeExpectedSwing(swing.getHand())) return false;
 		if (packet instanceof ClientTickEndC2SPacket) {
 			inTick.set(false);
 			movementSentInTick.set(true);
@@ -456,11 +765,6 @@ public final class AntibanbyDaduncs {
 		if (isPostMovementSuppressedPacket(packet)) {
 			if (movementSentInTick.get() || tickEnded.get() || !inTick.get()) {
 				suppressedActionInTick.set(true);
-				Recorder tm = Recorder.getInstance();
-				if (tm != null) {
-					tm.recordModuleEvent("Antiban", "SUPPRESSED_POST_MOVEMENT_ACTION",
-							"Blocked post-movement action: " + packet.getClass().getSimpleName(), null);
-				}
 				return true;
 			}
 		}
@@ -489,13 +793,8 @@ public final class AntibanbyDaduncs {
 			});
 
 			if (isAttack[0]) {
-				if (!canAttackPacketNow()) {
+				if (!canAttackPacketNow() || (isHoldingPiercingWeapon() && !InputContext.isSpectatorSelection())) {
 					suppressedActionInTick.set(true);
-					Recorder tm = Recorder.getInstance();
-					if (tm != null) {
-						tm.recordModuleEvent("Antiban", "SUPPRESSED_CONFLICTING_ATTACK",
-								"Blocked conflicting or duplicate attack in same tick (PacketOrder/MultiAttack)", null);
-					}
 					return true;
 				}
 				suppressedActionInTick.set(false);
@@ -503,18 +802,23 @@ public final class AntibanbyDaduncs {
 				attackSentInTick.set(true);
 				pendingAttackSwing.set(true);
 			} else {
-				if (!canInteractEntityNow(interactionHand[0])) {
+				int entityId = getEntityId(entityPacket);
+				int prevId = lastInteractEntityId.get();
+				boolean entityMismatch = entityInteractSentInTick.get() && entityId != -1 && prevId != -1 && entityId != prevId;
+				if (!canInteractEntityNow(interactionHand[0]) || entityMismatch) {
 					suppressedActionInTick.set(true);
-					Recorder tm = Recorder.getInstance();
-					if (tm != null) {
-						tm.recordModuleEvent("Antiban", "SUPPRESSED_CONFLICTING_ENTITY_ACTION",
-								"Blocked entity interact after block/inventory/use/release/dig (PacketOrder/MultiActions)", null);
-					}
 					return true;
 				}
 				suppressedActionInTick.set(false);
 				actionSentInTick.set(true);
 				entityInteractSentInTick.set(true);
+				if (interactionHand[0] == Hand.OFF_HAND) {
+					entityInteractOffSentInTick.set(true);
+					InputContext.recordOffhandInteraction();
+				}
+				if (entityId != -1) {
+					lastInteractEntityId.set(entityId);
+				}
 			}
 			return false;
 		}
@@ -522,14 +826,10 @@ public final class AntibanbyDaduncs {
 		if (packet instanceof PlayerInteractBlockC2SPacket blockPacket) {
 			if (!canInteractBlockNow(blockPacket.getHand(), blockPacket.getBlockHitResult())) {
 				suppressedActionInTick.set(true);
-				Recorder tm = Recorder.getInstance();
-				if (tm != null) {
-					tm.recordModuleEvent("Antiban", "SUPPRESSED_CONFLICTING_BLOCK_PLACE",
-							"Blocked block place after attack/interact/use/release/dig/inventory (MultiActions/PacketOrder)", null);
-				}
 				return true;
 			}
 
+			if (!InputContext.isVanillaUse()) nonNativeUseInTick = true;
 			boolean isMain = blockPacket.getHand() == Hand.MAIN_HAND;
 			net.minecraft.util.hit.BlockHitResult hitNow = blockPacket.getBlockHitResult();
 
@@ -541,6 +841,7 @@ public final class AntibanbyDaduncs {
 				lastPlaceMainHit = hitNow;
 			} else {
 				blockPlaceOffSentInTick.set(true);
+				InputContext.recordOffhandInteraction();
 				lastPlaceOffHit = hitNow;
 			}
 			return false;
@@ -550,22 +851,20 @@ public final class AntibanbyDaduncs {
 			boolean isMain = itemPacket.getHand() == Hand.MAIN_HAND;
 			if (!canUseItemNow(itemPacket.getHand())) {
 				suppressedActionInTick.set(true);
-				Recorder tm = Recorder.getInstance();
-				if (tm != null) {
-					tm.recordModuleEvent("Antiban", "SUPPRESSED_USE_ITEM_AFTER_ATTACK",
-							"Blocked conflicting or duplicate item use in same tick (PacketOrder)", null);
-				}
 				return true;
 			}
 
 			suppressedActionInTick.set(false);
 			actionSentInTick.set(true);
+			if (!InputContext.isVanillaUse()) nonNativeUseInTick = true;
 			InputContext.recordHandUse(itemPacket.getHand());
 			if (isMain) {
 				mainItemFallsThrough = false;
 				useItemMainSentInTick.set(true);
+				if (InputContext.isModuleUse()) moduleUseMainSentInTick.set(true);
 			} else {
 				useItemOffSentInTick.set(true);
+				if (InputContext.isModuleUse()) moduleUseOffSentInTick.set(true);
 			}
 			return false;
 		}
@@ -576,11 +875,6 @@ public final class AntibanbyDaduncs {
 					action == PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK) {
 				if (!canStartStopDigNow()) {
 					suppressedActionInTick.set(true);
-					Recorder tm = Recorder.getInstance();
-					if (tm != null) {
-						tm.recordModuleEvent("Antiban", "SUPPRESSED_CONFLICTING_BLOCK_DIG",
-								"Blocked invalid/conflicting dig (" + action.name() + ")", null);
-					}
 					return true;
 				}
 				suppressedActionInTick.set(false);
@@ -588,15 +882,12 @@ public final class AntibanbyDaduncs {
 				blockActionSentInTick.set(true);
 				diggingSentInTick.set(true);
 				digStartStopSentInTick.set(true);
+				nativeDigStart = action == PlayerActionC2SPacket.Action.START_DESTROY_BLOCK && InputContext.isVanillaAttack()
+						? actionPacket.getPos().toImmutable() : null;
 				pendingDigSwing.set(true);
 			} else if (action == PlayerActionC2SPacket.Action.STAB) {
 				if (!canAttackPacketNow() || !isHoldingPiercingWeapon()) {
 					suppressedActionInTick.set(true);
-					Recorder tm = Recorder.getInstance();
-					if (tm != null) {
-						tm.recordModuleEvent("Antiban", "SUPPRESSED_CONFLICTING_STAB",
-								"Blocked spear stab after conflicting action (MultiActions/PacketOrder)", null);
-					}
 					return true;
 				}
 				suppressedActionInTick.set(false);
@@ -606,10 +897,11 @@ public final class AntibanbyDaduncs {
 			} else if (action == PlayerActionC2SPacket.Action.RELEASE_USE_ITEM) {
 				actionSentInTick.set(true);
 				releasingSentInTick.set(true);
+				nativeReleaseInTick = InputContext.isVanillaRelease();
 			} else if (action == PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK) {
-				// Never set digStartStopSentInTick or blockActionSentInTick here:
-				// vanilla attackBlock() sends ABORT_DESTROY_BLOCK(oldPos, newFace) immediately
-				// followed by START_DESTROY_BLOCK(newPos, newFace), which PositionBreakB requires.
+				InputContext.noteDigAbort();
+				nativeDigStart = null;
+
 				actionSentInTick.set(true);
 				diggingSentInTick.set(true);
 			} else if (action == PlayerActionC2SPacket.Action.DROP_ITEM
@@ -631,6 +923,7 @@ public final class AntibanbyDaduncs {
 				swapHandsInputPending = false;
 				suppressedActionInTick.set(false);
 				actionSentInTick.set(true);
+				swapHandsSentInTick.set(true);
 			} else {
 				actionSentInTick.set(true);
 			}
@@ -639,41 +932,44 @@ public final class AntibanbyDaduncs {
 
 		if (packet instanceof HandSwingC2SPacket swingPacket) {
 			if (movementSentInTick.get() || tickEnded.get() || !inTick.get()) {
-				Recorder tm = Recorder.getInstance();
-				if (tm != null) {
-					tm.recordModuleEvent("Antiban", "SUPPRESSED_POST_MOVEMENT_SWING",
-							"Blocked post-movement hand swing", null);
-				}
 				return true;
 			}
 			boolean required = (pendingAttackSwing.get() && swingPacket.getHand() == Hand.MAIN_HAND)
 					|| (pendingDropSwing.get() && swingPacket.getHand() == Hand.MAIN_HAND)
 					|| (pendingDigSwing.get() && swingPacket.getHand() == Hand.MAIN_HAND)
 					|| pendingUseSwing == swingPacket.getHand();
-			if (!required && (suppressedActionInTick.get() || (swingSentInTick.get() && !InputContext.isVanillaAttack()))) {
-				Recorder tm = Recorder.getInstance();
-				if (tm != null) {
-					tm.recordModuleEvent("Antiban", "SUPPRESSED_ORPHAN_SWING",
-							suppressedActionInTick.get() ? "Blocked orphan swing after suppressed action" : "Blocked duplicate swing in same tick", null);
+			boolean wasSuppressed = suppressedActionInTick.get();
+			if (!required && (swingPacket.getHand() == Hand.OFF_HAND || !canSwingAirNow())) {
+				if (swingPacket.getHand() == Hand.MAIN_HAND && wasSuppressed) {
+					suppressedActionInTick.set(false);
 				}
 				return true;
 			}
 			if (swingPacket.getHand() == Hand.MAIN_HAND) {
 				pendingAttackSwing.set(false);
 				pendingDropSwing.set(false);
+				pendingDigSwing.set(false);
 			}
-			pendingDigSwing.set(false);
 			if (pendingUseSwing == swingPacket.getHand()) pendingUseSwing = null;
+			if (!required) {
+				airSwingSentInTick = true;
+				nativeAirSwing = InputContext.isVanillaAttack();
+				actionSentInTick.set(true);
+			}
 			swingSentInTick.set(true);
 			return false;
 		}
 
-		// Closing a screen is a lifecycle operation. Dropping it strands the server
-		// in the old handler after the client has already closed it.
-		if (packet instanceof CloseHandledScreenC2SPacket) return false;
+		if (packet instanceof CloseHandledScreenC2SPacket) {
+			if (inTick.get()) {
+				actionSentInTick.set(true);
+				inventoryActionSentInTick.set(true);
+			}
+			return false;
+		}
 
 		if (packet instanceof ClickSlotC2SPacket) {
-			if (!canInventoryActionNow()) return true;
+			if (!canClickSlotNow()) return true;
 			if (inTick.get()) {
 				actionSentInTick.set(true);
 				inventoryActionSentInTick.set(true);
@@ -683,27 +979,26 @@ public final class AntibanbyDaduncs {
 
 		if (packet instanceof UpdateSelectedSlotC2SPacket slotPacket) {
 			int slot = slotPacket.getSelectedSlot();
+
+			boolean serverSync = serverSelectedSlot.getAndSet(-1) == slot;
 			if (lastSentSlot.get() == slot) {
 				pendingSlot.set(-1);
-				Recorder tm = Recorder.getInstance();
-				if (tm != null) {
-					tm.recordModuleEvent("Antiban", "SUPPRESSED_DUPLICATE_SLOT",
-							"Blocked duplicate slot switch to " + slot, null);
-				}
 				return true;
 			}
 
-			boolean screenOpen = MinecraftClient.getInstance().currentScreen != null;
-			if (screenOpen || actionSentInTick.get() || movementSentInTick.get() || tickEnded.get() || !inTick.get()) {
+			MinecraftClient client = MinecraftClient.getInstance();
+			// Number + inventory can open a screen before vanilla syncs the selection.
+			boolean inputBlocked = !serverSync && !InputContext.isVanillaSlotSync() && !queuedSelection(slot) && client != null
+					&& (client.currentScreen != null || client.getOverlay() != null || !isWindowReady(client));
+			if (inputBlocked || inventoryBlocksInput() || (hasPendingInventoryKey() && slot != syncingKeySlot)
+					|| ((slotSentInTick.get() || actionSentInTick.get()) && !canSyncNumberKey(slot))
+					|| movementSentInTick.get() || tickEnded.get() || !inTick.get()) {
 				pendingSlot.set(slot);
-				Recorder tm = Recorder.getInstance();
-				if (tm != null) {
-					tm.recordModuleEvent("Antiban", "SUPPRESSED_POST_ACTION_SLOT",
-							"Deferred slot change to " + slot + " (post-action/post-movement/screen)", null);
-				}
 				return true;
 			}
 
+			numberKeySlot = -1;
+			slotSentInTick.set(true);
 			pendingSlot.set(-1);
 			lastSentSlot.set(slot);
 		}
@@ -711,14 +1006,31 @@ public final class AntibanbyDaduncs {
 		return false;
 	}
 
+	public static void syncInventoryKeySlot() {
+		if (!gameplayInput || !hasPendingInventoryKey() || !beforeMovement() || isInventoryOpenReserved()
+				|| slotSentInTick.get() || actionSentInTick.get()) return;
+		MinecraftClient mc = MinecraftClient.getInstance();
+		if (mc.player == null || mc.interactionManager == null || mc.currentScreen != null
+				|| mc.getOverlay() != null || !isWindowReady(mc)) return;
+		var manager = (dlindustries.uk.daduncs.mixin.ClientPlayerInteractionManagerAccessor) mc.interactionManager;
+		syncingKeySlot = mc.player.getInventory().getSelectedSlot();
+		try {
+			if (pendingSlot.getAndSet(-1) != -1) manager.setLastSelectedSlot(lastSentSlot.get());
+			manager.syncSlot();
+		} finally {
+			syncingKeySlot = -1;
+		}
+	}
+
 	public static void flushPendingSlot() {
 		if (!isSlotPending()) return;
 		MinecraftClient mc = MinecraftClient.getInstance();
-		if (mc.currentScreen != null || mc.player == null || mc.interactionManager == null) {
+		if (mc == null || mc.currentScreen != null || mc.getOverlay() != null || !isWindowReady(mc)
+				|| mc.player == null || mc.interactionManager == null) {
 			return;
 		}
 		if (pendingSlot.getAndSet(-1) != -1) {
-			// syncSelectedSlot cached the rejected send. Retry with the player's current selection.
+
 			var manager = (dlindustries.uk.daduncs.mixin.ClientPlayerInteractionManagerAccessor) mc.interactionManager;
 			manager.setLastSelectedSlot(lastSentSlot.get());
 			manager.syncSlot();

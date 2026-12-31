@@ -20,29 +20,30 @@
 
 package dlindustries.uk.daduncs.module.modules.crystal;
 
-import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.event.events.MouseUpdateListener;
+import dlindustries.uk.daduncs.event.events.PlayerTickListener;
+import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
+import dlindustries.uk.daduncs.managers.LowPriorityCoordinator;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.modules.client.ClickGUI;
 import dlindustries.uk.daduncs.module.setting.bool;
 import dlindustries.uk.daduncs.module.setting.mode;
 import dlindustries.uk.daduncs.module.setting.number;
+import dlindustries.uk.daduncs.module.setting.range;
 import dlindustries.uk.daduncs.utils.EncryptedString;
 import dlindustries.uk.daduncs.utils.InventoryUtils;
-import dlindustries.uk.daduncs.utils.TimerUtils;
 import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.minecraft.screen.slot.SlotActionType;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
-public final class AutoInventoryTotem extends Module implements TickListener, MouseUpdateListener {
+public final class AutoInventoryTotem extends Module implements TickListener, PlayerTickListener, MouseUpdateListener {
 	public enum Mode {
 		Blatant, Random
 	}
@@ -59,56 +60,170 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 
 	private final mode<Mode> mode = new mode<>(EncryptedString.of("Mode"), Mode.Random, Mode.class)
 			.setDescription(EncryptedString.of("Whether to randomize the toteming pattern or no"));
-	private final number delay = new number(EncryptedString.of("Delay"), 0, 20, 1, 1);
+	private final number delay = new number(EncryptedString.of("Delay"), 0, 20, 1, 1)
+			.setDescription(EncryptedString.of("Base delay in ticks before the first swap and between swaps"));
 	private final bool hotbar = new bool(EncryptedString.of("Hotbar"), true)
 			.setDescription(EncryptedString.of("Puts a totem in your hotbar as well, if enabled (Setting below will work if this is enabled)"));
 	private final number totemSlot = new number(EncryptedString.of("Totem Slot"), 1, 9, 9, 1)
 			.setDescription(EncryptedString.of("Your preferred totem slot"));
 	private final bool autoSwitch = new bool(EncryptedString.of("Auto Switch"), true)
-			.setDescription(EncryptedString.of("Switches to totem slot when going inside the inventory"));
+			.setDescription(EncryptedString.of("Switches to the totem slot before opening inventory."));
+	private final range switchDelay = new range(EncryptedString.of("Switch Delay"), 1, 50, 1, 1, 4)
+			.setDescription(EncryptedString.of("Delay in milliseconds before switching to the totem slot"))
+			.setVisibility(autoSwitch::getValue);
+	private final TotemSlotSwitch slotSwitch = new TotemSlotSwitch(totemSlot, switchDelay);
 	private final bool forceTotem = new bool(EncryptedString.of("Force Totem"), true)
 			.setDescription(EncryptedString.of("Puts the totem in the slot, regardless if its space is taken up by something else"));
 	private final bool autoOpen = new bool(EncryptedString.of("Auto Open"), false)
 			.setDescription(EncryptedString.of("will get you banned on servers with totemguard installed."))
 			.setTag(EncryptedString.of("BANNABLE"))
 			.setShowDescription(true);
-	private final number stayOpenFor = new number(EncryptedString.of("Stay Open For"), 0, 20, 0, 1);
+	private final number stayOpenFor = new number(EncryptedString.of("Stay Open For"), 0, 20, 0, 1)
+			.setDescription(EncryptedString.of("Base delay in ticks before Auto Open closes the inventory"));
+	private final bool additionalDelays = new bool(EncryptedString.of("Additional Delays"), false)
+			.setTag(EncryptedString.of("info"))
+			.setDescription(EncryptedString.of("turn this on when autototem detection technology gets too advanced"))
+			.setShowDescription(true)
+			.setDivider(true);
+	private final range openJitter = new range(EncryptedString.of("Open Jitter"), -50, 150, 1, -15, 45)
+			.setDescription(EncryptedString.of("Random jitter range (ms) added to the reaction delay after opening inventory"))
+			.setVisibility(additionalDelays::getValue);
+	private final number openKinetic = new number(EncryptedString.of("Open Kinetic"), 0, 2, 0.28, 0.01)
+			.setDescription(EncryptedString.of("Extra delay (ms per pixel) based on cursor distance to the first totem slot"))
+			.setVisibility(additionalDelays::getValue);
+	private final number clickScale = new number(EncryptedString.of("Click Scale"), 0, 2, 0.75, 0.05)
+			.setDescription(EncryptedString.of("Multiplier applied to Delay for the wait between offhand and hotbar clicks"))
+			.setVisibility(additionalDelays::getValue);
+	private final range clickJitter = new range(EncryptedString.of("Click Jitter"), -50, 150, 1, -12, 35)
+			.setDescription(EncryptedString.of("Random jitter range (ms) added between the offhand and hotbar clicks"))
+			.setVisibility(additionalDelays::getValue);
+	private final number clickKinetic = new number(EncryptedString.of("Click Kinetic"), 0, 2, 0.22, 0.01)
+			.setDescription(EncryptedString.of("Extra delay (ms per pixel) based on distance between offhand and hotbar totem slots"))
+			.setVisibility(additionalDelays::getValue);
+	private final number minDelay = new number(EncryptedString.of("Min Delay"), 0, 100, 20, 1)
+			.setDescription(EncryptedString.of("Minimum floor (ms) for reaction and inter-click delays"))
+			.setVisibility(additionalDelays::getValue);
+	private final number closeJitter = new number(EncryptedString.of("Close Jitter"), 0, 100, 15, 1)
+			.setDescription(EncryptedString.of("Random extra delay (ms) added before Auto Open closes the inventory"))
+			.setVisibility(additionalDelays::getValue);
 
-	private final TimerUtils actionTimer = new TimerUtils();
-	private final TimerUtils closeTimer = new TimerUtils();
+	private final TotemDelay actionTimer = new TotemDelay();
 	private final Random random = new Random();
 
 	private State state = State.IDLE;
 	private InventoryScreen activeScreen;
 	private InventoryScreen openedScreen;
-	private long targetOpenDelayMs = 0L;
-	private long targetInterClickDelayMs = 0L;
-	private long targetStayOpenMs = 0L;
 	private int lastSwappedSlot = -1;
 	private int earliestClickTick = -1;
+	private int tickStartAge;
+	private int sprintStopTick = -1;
+	private int screenOpenTick = -1;
+	private int lastPacketAge = -1;
+	private int managedOpenAge = -1;
 
 	public AutoInventoryTotem() {
 		super(EncryptedString.of("Auto Inv Totem"),
 				EncryptedString.of("Automatically equips a totem in your offhand and main hand if empty"),
 				-1,
 				Category.CRYSTAL);
-		addSettings(mode, delay, hotbar, totemSlot, autoSwitch, forceTotem, autoOpen, stayOpenFor);
+		autoSwitch.setOnChange(enabled -> slotSwitch.reset());
+		addSettings(mode, delay, hotbar, totemSlot, autoSwitch, switchDelay, forceTotem, autoOpen, stayOpenFor,
+				additionalDelays, openJitter, openKinetic, clickScale, clickJitter, clickKinetic, minDelay, closeJitter);
 	}
 
 	@Override
 	public void onEnable() {
-		eventManager.add(TickListener.class, this);
+		TotemSlotSwitch.disableConflicts(this);
+		eventManager.add(TickListener.class, this, Integer.MAX_VALUE - 2);
+		eventManager.add(PlayerTickListener.class, this);
 		eventManager.add(MouseUpdateListener.class, this);
 		resetState();
 		super.onEnable();
 	}
 
+	public boolean isAutoOpenEnabled() {
+		return autoOpen.getValue();
+	}
+
+	public boolean hasPendingManagedWork(InventoryScreen screen) {
+		if (screen == null || mc.player == null || mc.currentScreen != screen
+				|| !mc.player.isAlive() || mc.player.isSpectator() || mc.player.isInCreativeMode()
+				|| mc.player.currentScreenHandler != screen.getScreenHandler()
+				|| !screen.getScreenHandler().getCursorStack().isEmpty()) {
+			return false;
+		}
+		if (screen == activeScreen && state == State.COMPLETED) {
+			return false;
+		}
+		if (InventoryUtils.countItemExceptHotbar(item -> item == Items.TOTEM_OF_UNDYING) <= 0) {
+			return false;
+		}
+		if (mc.player.getOffHandStack().getItem() != Items.TOTEM_OF_UNDYING) {
+			return true;
+		}
+		if (hotbar.getValue()) {
+			int targetHotbar = totemSlot.getValueInt() - 1;
+			ItemStack hotbarStack = mc.player.getInventory().getStack(targetHotbar);
+			return hotbarStack.isEmpty() || (forceTotem.getValue() && hotbarStack.getItem() != Items.TOTEM_OF_UNDYING);
+		}
+		return false;
+	}
+
+	public boolean deferInventoryScreen(net.minecraft.client.gui.screen.Screen screen) {
+		return isEnabled() && autoSwitch.getValue() && slotSwitch.deferInventoryScreen(screen);
+	}
+
 	@Override
 	public void onDisable() {
 		eventManager.remove(TickListener.class, this);
+		eventManager.remove(PlayerTickListener.class, this);
 		eventManager.remove(MouseUpdateListener.class, this);
 		resetState();
 		super.onDisable();
+	}
+
+	@Override
+	public void onPlayerChanged() {
+		resetState();
+	}
+
+	public void onInventoryQueued() {
+		if (isEnabled() && autoSwitch.getValue()) slotSwitch.onInventoryQueued();
+	}
+
+	@Override
+	public void onMouseUpdate() {
+
+		if (!autoSwitch.getValue() || !autoOpen.getValue() || slotSwitch.isManualPending()
+				|| UtilitySwapper.isSwapping || LowPriorityCoordinator.isAutoInventoryLocked()
+				|| !InventoryUtils.canOpenPlayerInventory() || InventoryUtils.isPlayerInventoryOpenQueued()) return;
+		if (needsRefill()) slotSwitch.prepare(false);
+		else slotSwitch.reset();
+	}
+
+	@Override
+	public void onPlayerTick() {
+
+		if (mc.currentScreen instanceof InventoryScreen screen && screen != activeScreen
+				&& !UtilitySwapper.isSwapping && !LowPriorityCoordinator.isAutoInventoryLocked()) {
+			processInventoryLogic();
+		}
+	}
+
+	public void afterInventoryTick() {
+		if (delay.getValueInt() != 0 || additionalDelays.getValue()
+				|| activeScreen == null || mc.currentScreen != activeScreen
+				|| state == State.IDLE || state == State.COMPLETED
+				|| (state == State.AWAIT_CLOSE && stayOpenFor.getValueInt() != 0)
+				|| LowPriorityCoordinator.isManagedScreen(activeScreen)
+				|| mc.player == null || mc.player.isSprinting() || mc.player.age <= tickStartAge
+				|| mc.interactionManager == null || mc.interactionManager.isBreakingBlock()) return;
+
+		int previousClick = lastPacketAge;
+		processInventoryLogic();
+		if (lastPacketAge >= 0 && lastPacketAge != previousClick) {
+			AntibanbyDaduncs.reserveNextTickInventoryClick();
+		}
 	}
 
 	@Override
@@ -117,53 +232,64 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 			resetState();
 			return;
 		}
+		tickStartAge = mc.player.age;
 
-		if (UtilitySwapper.isSwapping) return;
+		if (UtilitySwapper.isSwapping || LowPriorityCoordinator.isAutoInventoryLocked()) return;
 
-		if (autoSwitch.getValue() && InventoryUtils.isPlayerInventoryOpenQueued()) {
-			switchBeforeOpen();
+		if (autoSwitch.getValue() && slotSwitch.tickManual()) return;
+		if (InventoryUtils.isPlayerInventoryOpenQueued()) {
+			if (!AntibanbyDaduncs.hasPendingInventoryKey()) {
+				AntibanbyDaduncs.reserveInventoryOpen();
+			}
 		}
 
 		if (autoOpen.getValue() && shouldOpenScreen()) {
-			if (mc.player.isSprinting()) {
-				stopSprintBeforeClick();
-				return;
-			}
+			if (autoSwitch.getValue()) slotSwitch.prepare(false);
 			if (mc.player.isUsingItem() || mc.player.isSneaking() || hasActiveMovementInput()) {
 				return;
 			}
-			if (autoSwitch.getValue()) {
-				switchBeforeOpen();
+			if (mc.interactionManager != null && mc.interactionManager.isBreakingBlock()) {
+				if (!AntibanbyDaduncs.isDiggingSent() && AntibanbyDaduncs.canInventoryActionNow()) {
+					mc.interactionManager.cancelBlockBreaking();
+				}
+				return;
 			}
+			if (mc.player.isSprinting()) {
+				mc.player.setSprinting(false);
+				sprintStopTick = mc.player.age;
+				return;
+			}
+			if (mc.player.age <= sprintStopTick) {
+				return;
+			}
+			if (autoSwitch.getValue() && !slotSwitch.trySwitch()) return;
+			slotSwitch.reset();
 			var screen = new InventoryScreen(mc.player);
 			mc.setScreen(screen);
 			if (mc.currentScreen != screen) return;
 			openedScreen = activeScreen = screen;
+			screenOpenTick = tickStartAge;
+			earliestClickTick = -1;
 			state = State.AWAIT_OPEN_DELAY;
-			targetOpenDelayMs = reactionDelay();
-			actionTimer.reset();
+			startOpenDelay(-1);
 			lastSwappedSlot = -1;
 			return;
 		}
 
-		processInventoryLogic();
-	}
-
-	@Override
-	public void onMouseUpdate() {
-		// Screen clicks may run between game ticks, as vanilla GUI input does.
-		// Auto Open remains on the tick path and keeps its movement checks.
+		slotSwitch.reset();
 		processInventoryLogic();
 	}
 
 	private boolean hasActiveMovementInput() {
 		if (mc.player == null || mc.player.input == null || mc.player.input.playerInput == null) return false;
 		var pi = mc.player.input.playerInput;
-		return pi.forward() || pi.backward() || pi.left() || pi.right() || pi.jump() || pi.sneak();
+		return pi.forward() || pi.backward() || pi.left() || pi.right() || pi.jump() || pi.sneak() || pi.sprint();
 	}
 
 	private void processInventoryLogic() {
-		if (mc.player == null || mc.world == null || mc.interactionManager == null) {
+		if (mc.player == null || mc.world == null || mc.interactionManager == null
+				|| !mc.player.isAlive() || mc.player.isSpectator() || mc.player.isInCreativeMode()
+				|| mc.getOverlay() != null || !mc.isWindowFocused()) {
 			resetState();
 			return;
 		}
@@ -176,12 +302,16 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 		if (screen != activeScreen) {
 			resetState();
 			activeScreen = screen;
+			screenOpenTick = tickStartAge;
+			if (LowPriorityCoordinator.isManagedScreen(screen)) {
+				managedOpenAge = tickStartAge;
+			}
 		}
 
-		if (UtilitySwapper.isSwapping) return;
+		if (UtilitySwapper.isSwapping || LowPriorityCoordinator.isAutoInventoryLocked()) return;
 		if (!screen.getScreenHandler().getCursorStack().isEmpty()) return;
 
-		if (mc.player.age < earliestClickTick) return;
+		if (mc.player.age < earliestClickTick || mc.player.age <= sprintStopTick) return;
 
 		if (state == State.IDLE) {
 			if (mc.player.isSprinting()) {
@@ -200,8 +330,7 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 					candidateSlot = getBestTotemSlot(-1, 4, 0);
 				}
 			}
-			targetOpenDelayMs = reactionDelay(candidateSlot);
-			actionTimer.reset();
+			startOpenDelay(candidateSlot);
 			lastSwappedSlot = -1;
 			return;
 		}
@@ -211,7 +340,7 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 				stopSprintBeforeClick();
 				return;
 			}
-			if (actionTimer.hasReached(targetOpenDelayMs)) {
+			if (actionTimer.ready(mc.player.age, System.nanoTime())) {
 				state = State.EQUIP_OFFHAND;
 			} else {
 				return;
@@ -226,9 +355,20 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 			if (mc.player.isSneaking() || mc.player.isUsingItem() || hasActiveMovementInput()) {
 				return;
 			}
+			if (mc.interactionManager.isBreakingBlock()) {
+				if (!AntibanbyDaduncs.isDiggingSent() && AntibanbyDaduncs.canInventoryActionNow()) {
+					mc.interactionManager.cancelBlockBreaking();
+				}
+				return;
+			}
 
-			// Explicit inventory slots do not depend on the selected hotbar slot.
-			if (!AntibanbyDaduncs.canInventoryActionNow()) {
+			if (!AntibanbyDaduncs.canClickSlotNow()
+					|| mc.player.age <= lastPacketAge
+					|| mc.player.age <= screenOpenTick
+					|| mc.player.age <= sprintStopTick) {
+				return;
+			}
+			if (LowPriorityCoordinator.isManagedScreen(screen) && mc.player.age <= managedOpenAge) {
 				return;
 			}
 
@@ -236,10 +376,10 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 			if (needsOffhand) {
 				int slot = getBestTotemSlot(-1, 4, 0);
 				if (slot != -1) {
-					int syncId = ((InventoryScreen) mc.currentScreen).getScreenHandler().syncId;
-					mc.interactionManager.clickSlot(syncId, slot, 40, SlotActionType.SWAP, mc.player);
+					if (!InventoryUtils.swapInventorySlot(screen, slot, 40)) return;
+					lastPacketAge = mc.player.age;
 					lastSwappedSlot = slot;
-		
+
 					int nextSlot = -1;
 					if (hotbar.getValue()) {
 						int targetHotbar = totemSlot.getValueInt() - 1;
@@ -249,8 +389,15 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 							nextSlot = findTotemSlotFromSlot(lastSwappedSlot);
 						}
 					}
-					targetInterClickDelayMs = clickDelay(lastSwappedSlot, nextSlot);
-					actionTimer.reset();
+					if (nextSlot == -1) {
+						finishSwaps(screen);
+						return;
+					}
+					if (additionalDelays.getValue()) {
+						actionTimer.startMillis(System.nanoTime(), clickDelay(lastSwappedSlot, nextSlot));
+					} else {
+						actionTimer.startTicks(mc.player.age, delay.getValueInt());
+					}
 					state = State.AWAIT_INTER_CLICK;
 					return;
 				}
@@ -259,7 +406,7 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 		}
 
 		if (state == State.AWAIT_INTER_CLICK) {
-			if (actionTimer.hasReached(targetInterClickDelayMs)) {
+			if (actionTimer.ready(mc.player.age, System.nanoTime())) {
 				state = State.EQUIP_HOTBAR;
 			} else {
 				return;
@@ -274,9 +421,20 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 			if (mc.player.isSneaking() || mc.player.isUsingItem() || hasActiveMovementInput()) {
 				return;
 			}
+			if (mc.interactionManager.isBreakingBlock()) {
+				if (!AntibanbyDaduncs.isDiggingSent() && AntibanbyDaduncs.canInventoryActionNow()) {
+					mc.interactionManager.cancelBlockBreaking();
+				}
+				return;
+			}
 
-			// Explicit inventory slots do not depend on the selected hotbar slot.
-			if (!AntibanbyDaduncs.canInventoryActionNow()) {
+			if (!AntibanbyDaduncs.canClickSlotNow()
+					|| mc.player.age <= lastPacketAge
+					|| mc.player.age <= screenOpenTick
+					|| mc.player.age <= sprintStopTick) {
+				return;
+			}
+			if (LowPriorityCoordinator.isManagedScreen(screen) && mc.player.age <= managedOpenAge) {
 				return;
 			}
 
@@ -288,25 +446,26 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 				if (needsHotbar) {
 					int slot = findTotemSlotFromSlot(lastSwappedSlot);
 					if (slot != -1) {
-						int syncId = ((InventoryScreen) mc.currentScreen).getScreenHandler().syncId;
-						mc.interactionManager.clickSlot(syncId, slot, targetHotbar, SlotActionType.SWAP, mc.player);
+						if (!InventoryUtils.swapInventorySlot(screen, slot, targetHotbar)) return;
+						lastPacketAge = mc.player.age;
 						lastSwappedSlot = slot;
 					}
 				}
 			}
 
-			state = State.COMPLETED;
-			if (autoOpen.getValue() && screen == openedScreen) {
-				targetStayOpenMs = stayOpenDelay();
-				closeTimer.reset();
-				state = State.AWAIT_CLOSE;
-				return; // Close on a later update, not in the click callback.
-			}
+			finishSwaps(screen);
+			return;
 		}
 
 		if (state == State.AWAIT_CLOSE) {
-			if (closeTimer.hasReached(targetStayOpenMs)) {
+			if (actionTimer.ready(mc.player.age, System.nanoTime())) {
 				if (screen == openedScreen && autoOpen.getValue()) {
+					if (!AntibanbyDaduncs.canInventoryActionNow()
+							|| mc.player.age <= lastPacketAge
+							|| mc.player.age <= screenOpenTick
+							|| mc.player.age <= sprintStopTick) {
+						return;
+					}
 					mc.player.closeHandledScreen();
 				}
 				resetState();
@@ -314,22 +473,21 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 		}
 	}
 
-	private void stopSprintBeforeClick() {
-		mc.player.setSprinting(false);
-		// Let the player tick send the sprint stop before frame-driven GUI clicks.
-		earliestClickTick = mc.player.age + 1;
+	private void finishSwaps(InventoryScreen screen) {
+		state = State.COMPLETED;
+		if (!autoOpen.getValue() || screen != openedScreen) return;
+		state = State.AWAIT_CLOSE;
+		if (additionalDelays.getValue()) {
+			actionTimer.startMillis(System.nanoTime(), stayOpenDelay());
+		} else {
+			actionTimer.startTicks(mc.player.age, stayOpenFor.getValueInt());
+		}
 	}
 
-	private void switchBeforeOpen() {
-		if (mc.player == null || mc.interactionManager == null || mc.currentScreen != null) return;
-		if (!AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()) return;
-		int targetSlot = totemSlot.getValueInt() - 1;
-		if (mc.player.getInventory().getSelectedSlot() != targetSlot) {
-			InventoryUtils.setInvSlot(targetSlot);
-		}
-		if (mc.player.isSprinting()) {
-			stopSprintBeforeClick();
-		}
+	private void stopSprintBeforeClick() {
+		mc.player.setSprinting(false);
+		sprintStopTick = mc.player.age;
+		earliestClickTick = mc.player.age + 1;
 	}
 
 	private int getBestTotemSlot(int excludeSlot, int cursorCol, int cursorRow) {
@@ -412,63 +570,78 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 		return Math.sqrt(dx * dx + dy * dy);
 	}
 
-	private long reactionDelay() {
-		return reactionDelay(-1);
+	private long sampleJitter(long min, long max, double gaussRatio, double expRatio, double shiftRatio) {
+		long low = Math.min(min, max);
+		long high = Math.max(min, max);
+		long span = high - low;
+		if (span == 0L) return low;
+
+		double gaussian = random.nextGaussian() * (span * gaussRatio);
+		double exponential = -(span * expRatio) * Math.log(1.0 - Math.min(0.98, random.nextDouble()));
+		double shift = low + span * shiftRatio;
+		long jitter = Math.round(gaussian + exponential + shift);
+		return Math.max(low, Math.min(high, jitter));
+	}
+
+	private void startOpenDelay(int targetSlot) {
+		if (additionalDelays.getValue()) {
+			actionTimer.startMillis(System.nanoTime(), reactionDelay(targetSlot));
+		} else {
+			actionTimer.startTicks(tickStartAge, delay.getValueInt());
+		}
 	}
 
 	private long reactionDelay(int targetSlot) {
 		if (delay.getValueLong() == 0) return 0L;
 		long userDelayMs = delay.getValueLong() * 50L;
-		long baseline = userDelayMs > 0 ? userDelayMs : 35L;
 
-		double gaussian = random.nextGaussian() * 11.0;
-		double exponential = -8.0 * Math.log(1.0 - Math.min(0.98, random.nextDouble()));
-		long jitter = Math.round(gaussian + exponential - 5.0);
-		jitter = Math.max(-15L, Math.min(45L, jitter));
+		long jitter = sampleJitter(openJitter.getMinLong(), openJitter.getMaxLong(), 11.0 / 60.0, 8.0 / 60.0, 10.0 / 60.0);
 
 		if (ClickGUI.randomisedTiming.getValue()) {
-			double maxVariance = ClickGUI.VARIANCE;
+			double maxVariance = ClickGUI.variance.getValue();
 			jitter += (long) ((random.nextDouble() * 2.0 - 1.0) * (maxVariance * 0.35));
 		}
 
 		double distance = targetSlot != -1 ? getDistanceToCursor(targetSlot, 4, 0) : 10.0;
-		long kineticDelay = Math.round(distance * 0.28);
+		long kineticDelay = Math.round(distance * openKinetic.getValue());
 
-		return Math.max(20L, baseline + jitter + kineticDelay);
+		return Math.max(minDelay.getValueLong(), userDelayMs + jitter + kineticDelay);
 	}
 
 	private long clickDelay(int fromSlot, int toSlot) {
 		if (delay.getValueLong() == 0) return 0L;
 		long userDelayMs = delay.getValueLong() * 50L;
-		long baseline = userDelayMs > 0 ? Math.max(30L, (long) (userDelayMs * 0.75)) : 35L;
 
-		double gaussian = random.nextGaussian() * 9.0;
-		double exponential = -6.0 * Math.log(1.0 - Math.min(0.98, random.nextDouble()));
-		long jitter = Math.round(gaussian + exponential - 4.0);
-		jitter = Math.max(-12L, Math.min(35L, jitter));
+		long baseline = (long) (userDelayMs * clickScale.getValue());
+		long jitter = sampleJitter(clickJitter.getMinLong(), clickJitter.getMaxLong(), 9.0 / 47.0, 6.0 / 47.0, 8.0 / 47.0);
 
 		if (ClickGUI.randomisedTiming.getValue()) {
-			double maxVariance = ClickGUI.VARIANCE;
+			double maxVariance = ClickGUI.variance.getValue();
 			jitter += (long) ((random.nextDouble() * 2.0 - 1.0) * (maxVariance * 0.3));
 		}
 
 		double transitionDist = (fromSlot != -1 && toSlot != -1) ? slotDist(fromSlot, toSlot) : 18.0;
-		long kineticDelay = Math.round(transitionDist * 0.22);
+		long kineticDelay = Math.round(transitionDist * clickKinetic.getValue());
 
-		return Math.max(20L, baseline + jitter + kineticDelay);
+		return Math.max(minDelay.getValueLong(), baseline + jitter + kineticDelay);
 	}
 
 	private long stayOpenDelay() {
 		if (stayOpenFor.getValueLong() == 0) return 0L;
 		long userStayMs = stayOpenFor.getValueLong() * 50L;
-		long baseline = userStayMs > 0 ? userStayMs : 25L;
-		long jitter = Math.round(Math.abs(random.nextGaussian() * 15.0));
-		return Math.max(15L, baseline + jitter);
+
+		double jitterScale = closeJitter.getValue();
+		long jitter = jitterScale > 0.0 ? Math.round(Math.abs(random.nextGaussian() * jitterScale)) : 0L;
+		return Math.max(0L, userStayMs + jitter);
 	}
 
 	public boolean shouldOpenScreen() {
 		if (!InventoryUtils.canOpenPlayerInventory() || AntibanbyDaduncs.isInventoryOpenReserved()
 				|| !AntibanbyDaduncs.canInventoryActionNow()) return false;
+		return needsRefill();
+	}
+
+	private boolean needsRefill() {
 		int targetHotbar = totemSlot.getValueInt() - 1;
 		boolean offhandMissing = mc.player.getOffHandStack().getItem() != Items.TOTEM_OF_UNDYING;
 		ItemStack stack = mc.player.getInventory().getStack(targetHotbar);
@@ -489,12 +662,15 @@ public final class AutoInventoryTotem extends Module implements TickListener, Mo
 	}
 
 	private void resetState() {
+		slotSwitch.reset();
 		activeScreen = null;
 		openedScreen = null;
 		earliestClickTick = -1;
+		sprintStopTick = -1;
+		screenOpenTick = -1;
+		lastPacketAge = -1;
+		managedOpenAge = -1;
 		state = State.IDLE;
 		lastSwappedSlot = -1;
-		actionTimer.reset();
-		closeTimer.reset();
 	}
 }

@@ -25,10 +25,17 @@ import net.fabricmc.api.ModInitializer;
 import java.io.IOException;
 
 public final class Main implements ModInitializer {
+	public static final String MOD_ID = "totemtweaks";
+
 	@Override
 	public void onInitialize() {
 		try {
 			new System();
-		} catch (InterruptedException | IOException ignored) {}
+		} catch (InterruptedException interrupted) {
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("System Client initialization interrupted", interrupted);
+		} catch (IOException error) {
+			throw new IllegalStateException("System Client initialization failed", error);
+		}
 	}
 }

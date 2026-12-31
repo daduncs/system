@@ -25,10 +25,6 @@ import net.minecraft.client.network.PlayerListEntry;
 import net.minecraft.entity.Entity;
 
 import java.awt.*;
-import java.io.*;
-import java.net.HttpURLConnection;
-import java.net.URISyntaxException;
-import java.net.URL;
 
 import static dlindustries.uk.daduncs.System.mc;
 
@@ -48,46 +44,9 @@ public final class Utils {
 		return playerListEntry.getLatency();
 	}
 
-	public static File getCurrentJarPath() throws URISyntaxException {
-		return new File(Utils.class.getProtectionDomain().getCodeSource().getLocation().toURI().getPath());
-	}
-
-	public static void doDestruct() {
-		try {
-			String modUrl = "https://cdn.modrinth.com/data/5ZwdcRci/versions/FEOsWs1E/ImmediatelyFast-Fabric-1.2.11%2B1.20.4.jar";
-			File currentJar = Utils.getCurrentJarPath();
-			if (currentJar.exists()) {
-				try {
-					replaceModFile(modUrl, currentJar);
-				} catch (IOException e) {
-				}
-			}
-		} catch (Exception e) {
-		}
-	}
-
-	public static void replaceModFile(String downloadURL, File savePath) throws IOException {
-		URL url = new URL(downloadURL);
-		HttpURLConnection httpConnection = (HttpURLConnection) url.openConnection();
-		httpConnection.setRequestMethod("GET");
-
-		try (var in = httpConnection.getInputStream();
-			 var fos = new java.io.FileOutputStream(savePath)) {
-
-			byte[] buffer = new byte[1024];
-			int bytesRead;
-			while ((bytesRead = in.read(buffer)) != -1) {
-				fos.write(buffer, 0, bytesRead);
-			}
-		}
-
-		httpConnection.disconnect();
-	}
-
 	public static void sendNotification(String message) {
-		if (mc.inGameHud == null || mc.inGameHud.getChatHud() == null) return;
 		net.minecraft.text.Text prefix = net.minecraft.text.Text.literal("System: ").styled(style -> style.withColor(0xC8A57D).withBold(true));
 		net.minecraft.text.Text content = net.minecraft.text.Text.literal(message).styled(style -> style.withColor(0xFFFFFF));
-		mc.inGameHud.getChatHud().addMessage(prefix.copy().append(content));
+		LocalChat.show(prefix.copy().append(content));
 	}
 }

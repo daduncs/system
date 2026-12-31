@@ -20,11 +20,14 @@
 
 package dlindustries.uk.daduncs.module.modules.sword;
 
+import dlindustries.uk.daduncs.System;
 import dlindustries.uk.daduncs.event.events.PacketSendListener;
 import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.imixin.IKeyBinding;
+import dlindustries.uk.daduncs.managers.LowPriorityCoordinator;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
+import dlindustries.uk.daduncs.module.modules.render.Freecam;
 import dlindustries.uk.daduncs.module.setting.bool;
 import dlindustries.uk.daduncs.module.setting.number;
 import dlindustries.uk.daduncs.module.setting.range;
@@ -73,13 +76,35 @@ public final class AutoWTap extends Module implements PacketSendListener, TickLi
 		super.onDisable();
 	}
 
+	@Override
+	public void onPlayerChanged() {
+		resetState();
+		tapTimer.reset();
+	}
+
 	private void resetState() {
-		if (mc.options != null) {
+		if (isTapping && mc.options != null && mc.player != null && mc.world != null
+				&& mc.currentScreen == null && mc.getOverlay() == null && mc.isWindowFocused()) {
 			((IKeyBinding) mc.options.forwardKey).resetPressed();
 		}
 		tapScheduled = false;
 		isTapping = false;
 		tapTicksRemaining = 0;
+	}
+
+	private boolean isFreecamActive() {
+		Freecam freecam = System.INSTANCE != null && System.INSTANCE.getModuleManager() != null
+				? System.INSTANCE.getModuleManager().getModule(Freecam.class) : null;
+		return freecam != null && freecam.isEnabled();
+	}
+
+	private boolean isEnvironmentalPause() {
+		return mc.player == null || mc.world == null
+				|| !mc.player.isAlive() || mc.player.isDead() || mc.player.isSpectator()
+				|| mc.currentScreen != null || mc.getOverlay() != null || !mc.isWindowFocused()
+				|| LowPriorityCoordinator.isBlockingManualInput()
+				|| LowPriorityCoordinator.isSuppressingMovementForChat()
+				|| isFreecamActive();
 	}
 
 	private boolean isHoldingForward() {
@@ -89,12 +114,7 @@ public final class AutoWTap extends Module implements PacketSendListener, TickLi
 
 	@Override
 	public void onTick() {
-		if (mc.player == null || mc.world == null) {
-			resetState();
-			return;
-		}
-
-		if (mc.currentScreen != null) {
+		if (isEnvironmentalPause()) {
 			resetState();
 			return;
 		}
@@ -130,7 +150,7 @@ public final class AutoWTap extends Module implements PacketSendListener, TickLi
 
 	@Override
 	public void onPacketSend(PacketSendEvent event) {
-		if (mc.player == null || mc.currentScreen != null) return;
+		if (isEnvironmentalPause()) return;
 		if (!(event.packet instanceof PlayerInteractEntityC2SPacket packet))
 			return;
 

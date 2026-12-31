@@ -29,14 +29,16 @@ import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.setting.range;
 import dlindustries.uk.daduncs.module.setting.mode;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
-import dlindustries.uk.daduncs.managers.Recorder;
 import dlindustries.uk.daduncs.mixin.ClientPlayerInteractionManagerAccessor;
+import dlindustries.uk.daduncs.mixin.MinecraftClientAccessor;
 import dlindustries.uk.daduncs.module.modules.mace.MaceSwap;
 import dlindustries.uk.daduncs.module.modules.misc.ElytraSwap;
 import dlindustries.uk.daduncs.module.modules.spear.SpearLunge;
 import dlindustries.uk.daduncs.utils.EncryptedString;
 import dlindustries.uk.daduncs.utils.WorldUtils;
+import dlindustries.uk.daduncs.utils.rotation.SilentRot;
 
+import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.decoration.EndCrystalEntity;
@@ -44,6 +46,7 @@ import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.AxeItem;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.item.MaceItem;
 import net.minecraft.item.ShieldItem;
 import net.minecraft.network.packet.Packet;
 import net.minecraft.network.packet.c2s.play.ClientTickEndC2SPacket;
@@ -52,7 +55,6 @@ import net.minecraft.network.packet.c2s.play.PlayerInteractBlockC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractEntityC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractItemC2SPacket;
 import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
-import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.Vec3d;
@@ -110,6 +112,7 @@ public final class HitManager extends Module implements AttackListener, TickList
 
     private boolean actionSentThisTick = false;
     private int queuedSlot = -1;
+    private int queuedFrom = -1;
 
     private static HitManager instance;
 
@@ -128,7 +131,7 @@ public final class HitManager extends Module implements AttackListener, TickList
     }
 
     public boolean isSlamActive() {
-        return slamStage != SlamStage.IDLE;
+        return slamStage != SlamStage.IDLE || queuedSlot != -1;
     }
 
     public Entity getSlamTarget() {
@@ -138,18 +141,21 @@ public final class HitManager extends Module implements AttackListener, TickList
     @Override
     public void onEnable() {
         java.util.List<String> disabled = new java.util.ArrayList<>();
-        for (Class<? extends Module> type : java.util.List.of(MaceSwap.class)) {
-            Module module = dlindustries.uk.daduncs.System.INSTANCE.getModuleManager().getModule(type);
-            if (module != null && module.isEnabled()) {
-                module.setEnabled(false);
-                disabled.add(module.getName().toString());
+        if (dlindustries.uk.daduncs.System.INSTANCE != null
+                && dlindustries.uk.daduncs.System.INSTANCE.getModuleManager() != null) {
+            for (Class<? extends Module> type : java.util.List.of(MaceSwap.class)) {
+                Module module = dlindustries.uk.daduncs.System.INSTANCE.getModuleManager().getModule(type);
+                if (module != null && module.isEnabled()) {
+                    module.setEnabled(false);
+                    disabled.add(module.getName().toString());
+                }
             }
         }
         if (!disabled.isEmpty()) {
             Notice.show(String.join(" and ", disabled) + (disabled.size() == 1 ? " was" : " were") + " turned off to not interfere with the Hit Manager");
         }
 
-        eventManager.add(AttackListener.class, this);
+        eventManager.add(AttackListener.class, this, -1);
         eventManager.add(TickListener.class, this);
         eventManager.add(PacketSendListener.class, this);
         shieldBlockTimers.clear();
@@ -168,7 +174,18 @@ public final class HitManager extends Module implements AttackListener, TickList
         shieldBlockTimers.clear();
         requiredHoldTimes.clear();
         resetSlamState();
+        actionSentThisTick = false;
+        queuedSlot = -1;
         super.onDisable();
+    }
+
+    @Override
+    public void onPlayerChanged() {
+        shieldBlockTimers.clear();
+        requiredHoldTimes.clear();
+        resetSlamState();
+        actionSentThisTick = false;
+        queuedSlot = -1;
     }
 
     @Override
@@ -192,33 +209,35 @@ public final class HitManager extends Module implements AttackListener, TickList
 
     @Override
     public void onAttack(AttackEvent event) {
+        if (event.isCancelled()) return;
         if (mc.player == null || mc.crosshairTarget == null || mc.crosshairTarget.getType() != HitResult.Type.ENTITY) return;
         if (((dlindustries.uk.daduncs.mixin.MinecraftClientAccessor) mc).getAttackCooldown() > 0) return;
-        if (mc.player.isRiding() || mc.player.isSpectator()) return;
+        if (mc.player.isRiding() || mc.player.isSpectator() || !mc.player.isAlive() || mc.player.isDead()) return;
 
         Entity target = ((EntityHitResult) mc.crosshairTarget).getEntity();
-        Recorder tm = Recorder.getInstance();
-        if (tm != null) {
-            tm.recordModuleEvent("HitManager", "ON_ATTACK", "onAttack for target " + target.getName().getString() + " (id=" + target.getId() + ")", null);
-        }
         swapWeapon(target);
     }
 
     public void swapWeapon(Entity target) {
         if (target == null || target instanceof EndCrystalEntity || !target.isAlive() || mc.player == null) return;
 
+        if (mc.currentScreen != null || !mc.player.isAlive() || mc.player.isSpectator() || mc.player.isRiding()
+                || mc.getOverlay() != null || !mc.isWindowFocused() || mc.player.isUsingItem()) return;
         if (isSlamActive()) {
             return;
         }
 
-        ElytraSwap elytraSwap = dlindustries.uk.daduncs.System.INSTANCE.getModuleManager().getModule(ElytraSwap.class);
-        if (elytraSwap != null && elytraSwap.isEnabled() && elytraSwap.isSwapping()) {
-            return;
-        }
+        if (dlindustries.uk.daduncs.System.INSTANCE != null
+                && dlindustries.uk.daduncs.System.INSTANCE.getModuleManager() != null) {
+            ElytraSwap elytraSwap = dlindustries.uk.daduncs.System.INSTANCE.getModuleManager().getModule(ElytraSwap.class);
+            if (elytraSwap != null && elytraSwap.isEnabled() && elytraSwap.isSwapping()) {
+                return;
+            }
 
-        SpearLunge spearLunge = dlindustries.uk.daduncs.System.INSTANCE.getModuleManager().getModule(SpearLunge.class);
-        if (spearLunge != null && spearLunge.isEnabled() && spearLunge.isLunging()) {
-            return;
+            SpearLunge spearLunge = dlindustries.uk.daduncs.System.INSTANCE.getModuleManager().getModule(SpearLunge.class);
+            if (spearLunge != null && spearLunge.isEnabled() && spearLunge.isLunging()) {
+                return;
+            }
         }
 
         ItemStack currentStack = mc.player.getMainHandStack();
@@ -238,7 +257,7 @@ public final class HitManager extends Module implements AttackListener, TickList
 
             if (maceSlot != -1 && axeSlot != -1) {
                 if (slamStage == SlamStage.IDLE) {
-                    int returnSlot = axeSlot;
+                    int returnSlot = mc.player.getInventory().getSelectedSlot();
                     queueSlam(target, maceSlot, returnSlot, 1);
                 }
                 return;
@@ -265,12 +284,13 @@ public final class HitManager extends Module implements AttackListener, TickList
                     if (axeSlot != -1) {
                         if (!isHoldingAxe) {
                             selectSlot(axeSlot);
+                            if (AntibanbyDaduncs.isSlotPending() || mc.player.getInventory().getSelectedSlot() != axeSlot) return;
                         }
 
                         if (isStunSlamMode) {
                             int maceSlot = findMaceSlot();
                             if (maceSlot != -1 && slamStage == SlamStage.IDLE) {
-                                int returnSlot = axeSlot;
+                                int returnSlot = mc.player.getInventory().getSelectedSlot();
                                 queueSlam(target, maceSlot, returnSlot, 1);
                             }
                         }
@@ -294,15 +314,19 @@ public final class HitManager extends Module implements AttackListener, TickList
 
     @Override
     public void onTick() {
-        if (mc.player == null || mc.interactionManager == null || mc.getNetworkHandler() == null) {
+        if (mc.player == null || mc.world == null || mc.interactionManager == null || mc.getNetworkHandler() == null) {
             resetSlamState();
+            queuedSlot = -1;
+            actionSentThisTick = false;
             return;
         }
 
-        actionSentThisTick = false;
-        // Opening a screen cancels queued combat. Do not replay an old hit or slot
-        // restore when the user closes the screen or after DHand selects a totem.
         if (mc.currentScreen != null) {
+            queuedSlot = -1;
+            resetSlamState();
+            return;
+        }
+        if (!mc.player.isAlive() || mc.player.isDead() || mc.player.isSpectator() || mc.getOverlay() != null || !mc.isWindowFocused()) {
             queuedSlot = -1;
             resetSlamState();
             return;
@@ -310,28 +334,33 @@ public final class HitManager extends Module implements AttackListener, TickList
         if (AntibanbyDaduncs.isInventoryOpenReserved()) return;
         checkShields();
 
-        ElytraSwap elytraSwap = dlindustries.uk.daduncs.System.INSTANCE.getModuleManager().getModule(ElytraSwap.class);
-        if (elytraSwap != null && elytraSwap.isEnabled() && elytraSwap.isSwapping()) {
-            return;
+        if (dlindustries.uk.daduncs.System.INSTANCE != null
+                && dlindustries.uk.daduncs.System.INSTANCE.getModuleManager() != null) {
+            ElytraSwap elytraSwap = dlindustries.uk.daduncs.System.INSTANCE.getModuleManager().getModule(ElytraSwap.class);
+            if (elytraSwap != null && elytraSwap.isEnabled() && elytraSwap.isSwapping()) {
+                return;
+            }
+
+            SpearLunge spearLunge = dlindustries.uk.daduncs.System.INSTANCE.getModuleManager().getModule(SpearLunge.class);
+            if (spearLunge != null && spearLunge.isEnabled() && spearLunge.isLunging()) {
+                return;
+            }
         }
 
-        SpearLunge spearLunge = dlindustries.uk.daduncs.System.INSTANCE.getModuleManager().getModule(SpearLunge.class);
-        if (spearLunge != null && spearLunge.isEnabled() && spearLunge.isLunging()) {
-            return;
-        }
-
-        if (queuedSlot != -1 && !actionSentThisTick && !AntibanbyDaduncs.isActionSent() && !AntibanbyDaduncs.isSlotPending()) {
+        if (queuedSlot != -1 && mc.player.getInventory().getSelectedSlot() != queuedFrom) queuedSlot = -1;
+        if (queuedSlot != -1 && !actionSentThisTick && AntibanbyDaduncs.canSwapSlotNow() && !AntibanbyDaduncs.isSlotPending() && !mc.player.isUsingItem()) {
             int slotToSelect = queuedSlot;
             queuedSlot = -1;
-            Recorder tm = Recorder.getInstance();
-            if (tm != null) {
-                tm.recordModuleEvent("HitManager", "EXEC_QUEUED_SLOT", "Executing queuedSlot " + slotToSelect, null);
-            }
             selectSlot(slotToSelect);
         }
 
         if (slamStage == SlamStage.IDLE) return;
 
+        int selected = mc.player.getInventory().getSelectedSlot();
+        if (selected != slamReturnSlot && selected != slamMaceSlot) {
+            resetSlamState();
+            return;
+        }
         if (slamTarget == null || slamTarget.isRemoved() || !slamTarget.isAlive()) {
             restoreAndReset();
             return;
@@ -354,20 +383,32 @@ public final class HitManager extends Module implements AttackListener, TickList
                 }
 
                 if (mc.player.isUsingItem() && mc.interactionManager != null) {
+                    if (AntibanbyDaduncs.hasPendingInventoryKey()
+                            || AntibanbyDaduncs.isInventoryOpenReserved()
+                            || AntibanbyDaduncs.isSlotPending()
+                            || AntibanbyDaduncs.isReleasingSent()
+                            || AntibanbyDaduncs.isActionSent()
+                            || AntibanbyDaduncs.isMovementSent()
+                            || !AntibanbyDaduncs.isInTick()
+                            || AntibanbyDaduncs.isTickEnded()) {
+                        slamTicksRemaining = 1;
+                        return;
+                    }
                     mc.interactionManager.stopUsingItem(mc.player);
                     slamTicksRemaining = 1;
                     return;
                 }
 
-                if (mc.player.getInventory().getSelectedSlot() != slamMaceSlot) {
-                    selectSlot(slamMaceSlot);
-                    if (AntibanbyDaduncs.isSlotPending() || mc.player.getInventory().getSelectedSlot() != slamMaceSlot) {
-                        slamTicksRemaining = 1;
-                        return;
-                    }
-                }
-
                 slamTimeoutTicks--;
+
+                if (SilentRot.on()) {
+                    if (slamTimeoutTicks <= 0) {
+                        restoreAndReset();
+                    } else {
+                        slamTicksRemaining = 1;
+                    }
+                    return;
+                }
 
                 double safeReach = 2.90;
                 if (!mc.player.isOnGround() && mc.player.getVelocity().y < 0) {
@@ -381,20 +422,27 @@ public final class HitManager extends Module implements AttackListener, TickList
 
                 boolean inSafeReach = eyeToBox <= safeReach;
                 boolean rayHits = WorldUtils.doesRaycastHitEntity(mc.player, slamTarget, safeReach);
+                ItemStack candidate = mc.player.getInventory().getStack(slamMaceSlot);
+                boolean validMace = candidate.getItem() instanceof MaceItem
+                        && !candidate.contains(DataComponentTypes.PIERCING_WEAPON);
 
                 if (inSafeReach && rayHits && !mc.player.isRiding() && !mc.player.isSpectator()
-                        && mc.player.getInventory().getSelectedSlot() == slamMaceSlot
+                        && ((MinecraftClientAccessor) mc).getAttackCooldown() == 0
+                        && !mc.interactionManager.isBreakingBlock()
+                        && validMace
                         && !AntibanbyDaduncs.isSlotPending() && AntibanbyDaduncs.canAttackNow()) {
-                    Recorder tm = Recorder.getInstance();
-                    if (tm != null) {
-                        tm.recordModuleEvent("HitManager", "MACE_SLAM_ATTACK", "Attacking target " + slamTarget.getName().getString() + " with mace slot " + slamMaceSlot + " (reach=" + String.format(java.util.Locale.ROOT, "%.2f", eyeToBox) + ")", null);
+                    selectSlot(slamMaceSlot);
+                    if (AntibanbyDaduncs.isSlotPending() || mc.player.getInventory().getSelectedSlot() != slamMaceSlot) {
+                        if (slamTimeoutTicks <= 0) restoreAndReset();
+                        return;
                     }
 
-                    mc.interactionManager.attackEntity(mc.player, slamTarget);
-                    mc.player.swingHand(Hand.MAIN_HAND);
-                    actionSentThisTick = true;
-
-                    slamStage = SlamStage.SWAPPED_RESTORE_NEXT;
+                    if (WorldUtils.hitEntity(slamTarget, true)) {
+                        actionSentThisTick = true;
+                        slamStage = SlamStage.SWAPPED_RESTORE_NEXT;
+                    } else if (slamTimeoutTicks <= 0) {
+                        restoreAndReset();
+                    }
                 } else if (slamTimeoutTicks <= 0) {
                     restoreAndReset();
                 }
@@ -416,22 +464,15 @@ public final class HitManager extends Module implements AttackListener, TickList
         this.slamTicksRemaining = Math.max(1, delayTicks);
         this.slamTimeoutTicks = 5;
         this.slamStage = SlamStage.WAITING_FOR_MACE_HIT;
-        Recorder tm = Recorder.getInstance();
-        if (tm != null) {
-            tm.recordModuleEvent("HitManager", "SCHEDULE_SLAM", "Scheduled stun slam on " + target.getName().getString() + ", maceSlot=" + maceSlot + ", returnSlot=" + returnSlot + ", delayTicks=" + delayTicks, null);
-        }
     }
 
     private void restoreAndReset() {
-        if (slamReturnSlot >= 0 && slamReturnSlot <= 8) {
-            Recorder tm = Recorder.getInstance();
-            if (tm != null) {
-                tm.recordModuleEvent("HitManager", "RESTORE_SLOT", "Restoring slot to slamReturnSlot " + slamReturnSlot, null);
-            }
-            if (mc.currentScreen == null && !actionSentThisTick && !AntibanbyDaduncs.isActionSent() && !AntibanbyDaduncs.isSlotPending() && !mc.player.isUsingItem()) {
+        if (slamReturnSlot >= 0 && slamReturnSlot <= 8 && mc.player.getInventory().getSelectedSlot() == slamMaceSlot) {
+            if (mc.currentScreen == null && !actionSentThisTick && AntibanbyDaduncs.canSwapSlotNow() && !AntibanbyDaduncs.isSlotPending() && !mc.player.isUsingItem()) {
                 selectSlot(slamReturnSlot);
             } else {
                 queuedSlot = slamReturnSlot;
+                queuedFrom = slamMaceSlot;
             }
         }
         resetSlamState();
@@ -450,37 +491,12 @@ public final class HitManager extends Module implements AttackListener, TickList
             return;
         }
 
-        Recorder tm = Recorder.getInstance();
         if (actionSentThisTick || !AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending() || mc.player.isUsingItem()) {
-            if (slamStage != SlamStage.IDLE) {
-                queuedSlot = slot;
-            }
-            if (tm != null) {
-                tm.recordModuleEvent("HitManager", "QUEUE_SLOT", "Skipped/queued slot " + slot + " because actionSentThisTick=" + actionSentThisTick + " or packetGuardAction=" + AntibanbyDaduncs.isActionSent(), null);
-            }
-        } else {
-            if (tm != null) {
-                tm.recordModuleEvent("HitManager", "SYNC_SLOT", "Syncing selected slot to " + slot, null);
-            }
-            if (dlindustries.uk.daduncs.utils.InventoryUtils.setInvSlot(slot)) {
-                queuedSlot = -1;
-            }
+            return;
         }
-    }
-
-    public java.util.Map<String, Object> recorder() {
-        java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
-        map.put("mode", shieldDisableMode.getMode().toString());
-        map.put("slamStage", slamStage.name());
-        map.put("slamTicksRemaining", slamTicksRemaining);
-        map.put("slamTimeoutTicks", slamTimeoutTicks);
-        map.put("slamMaceSlot", slamMaceSlot);
-        map.put("slamReturnSlot", slamReturnSlot);
-        map.put("slamTarget", slamTarget != null ? slamTarget.getName().getString() + " (id=" + slamTarget.getId() + ")" : "null");
-        map.put("actionSentThisTick", actionSentThisTick);
-        map.put("queuedSlot", queuedSlot);
-        map.put("activeShieldTimersCount", shieldBlockTimers.size());
-        return map;
+        if (dlindustries.uk.daduncs.utils.InventoryUtils.setInvSlot(slot)) {
+            queuedSlot = -1;
+        }
     }
 
     private void resetSlamState() {
@@ -532,11 +548,19 @@ public final class HitManager extends Module implements AttackListener, TickList
     }
 
     private boolean isHoldingShield(LivingEntity entity) {
-        if (entity.isBlocking()) {
-            return true;
+        boolean blockingOrUsingShield = entity.isBlocking();
+        if (!blockingOrUsingShield) {
+            ItemStack activeItem = entity.getActiveItem();
+            blockingOrUsingShield = entity.isUsingItem() && !activeItem.isEmpty()
+                    && (activeItem.getItem() instanceof ShieldItem || activeItem.isOf(Items.SHIELD));
         }
-        ItemStack activeItem = entity.getActiveItem();
-        return entity.isUsingItem() && !activeItem.isEmpty() && (activeItem.getItem() instanceof ShieldItem || activeItem.isOf(Items.SHIELD));
+        if (!blockingOrUsingShield) {
+            return false;
+        }
+        if (entity instanceof PlayerEntity player && WorldUtils.isShieldFacingAway(player)) {
+            return false;
+        }
+        return true;
     }
 
     private boolean isAxe(ItemStack stack) {

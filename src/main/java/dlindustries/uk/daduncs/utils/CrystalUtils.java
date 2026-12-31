@@ -32,6 +32,7 @@ import static dlindustries.uk.daduncs.System.mc;
 
 public final class CrystalUtils {
 	public static boolean canPlaceCrystalClient(BlockPos block) {
+		if (mc.world == null || block == null) return false;
 		BlockState blockState = mc.world.getBlockState(block);
 		if (!blockState.isOf(Blocks.OBSIDIAN) && !blockState.isOf(Blocks.BEDROCK))
 			return false;
@@ -40,6 +41,17 @@ public final class CrystalUtils {
 	}
 
 	public static boolean canPlaceCrystalClientAssumeObsidian(BlockPos block) {
+		return checkCrystalSpace(block, false);
+	}
+
+	// An existing crystal can still be broken. Other obstructions leave
+	// the failed placement and its normal Use cooldown to the game.
+	public static boolean canPlaceOrBreakAbove(BlockPos block) {
+		return checkCrystalSpace(block, true);
+	}
+
+	private static boolean checkCrystalSpace(BlockPos block, boolean allowCrystal) {
+		if (mc.world == null || block == null) return false;
 		BlockPos blockPos2 = block.up();
 		if (!mc.world.isAir(blockPos2))
 			return false;
@@ -49,12 +61,18 @@ public final class CrystalUtils {
 		double f = blockPos2.getZ();
 
 		List<Entity> list = mc.world.getOtherEntities(null, new Box(d, e, f, d + 1.0D, e + 2.0D, f + 1.0D));
+		if (allowCrystal) {
+			for (Entity entity : list) {
+				if (entity instanceof net.minecraft.entity.decoration.EndCrystalEntity) return true;
+			}
+		}
 		return list.isEmpty();
 	}
 
 	public static boolean canPlaceCrystalServer(BlockPos pos) {
+		if (mc.world == null || pos == null) return false;
 		BlockState blockState = mc.world.getBlockState(pos);
-		if (!blockState.isOf(Blocks.OBSIDIAN) || !blockState.isOf(Blocks.BEDROCK))
+		if (!blockState.isOf(Blocks.OBSIDIAN) && !blockState.isOf(Blocks.BEDROCK))
 			return false;
 
 		BlockPos blockPos = pos.up();

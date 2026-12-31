@@ -63,7 +63,8 @@ public abstract class Setting<T extends Setting<T>> {
 	}
 
 	public boolean shouldShowDescription() {
-		return showDescription || (tag != null && tag.toString().toUpperCase().contains("DESC"));
+		CharSequence activeTag = getTag();
+		return showDescription || (activeTag != null && activeTag.toString().toUpperCase().contains("DESC"));
 	}
 
 	public T setShowDescription(boolean showDescription) {

@@ -21,7 +21,10 @@
 package dlindustries.uk.daduncs.utils;
 
 import dlindustries.uk.daduncs.System;
+import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
+import dlindustries.uk.daduncs.mixin.MinecraftClientAccessor;
 import dlindustries.uk.daduncs.module.modules.client.Friends;
+import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.effect.StatusEffects;
@@ -53,14 +56,14 @@ public final class WorldUtils {
 	}
 
 	public static Entity findNearestEntity(PlayerEntity toPlayer, float radius, boolean seeOnly) {
+		if (toPlayer == null || mc.world == null) return null;
 		float mr = Float.MAX_VALUE;
 		Entity entity = null;
 
-		assert mc.world != null;
 		for (Entity e : mc.world.getEntities()) {
 			float d = e.distanceTo(toPlayer);
 
-			if (e != toPlayer && d <= radius && mc.player.canSee(e) == seeOnly) {
+			if (e != toPlayer && d <= radius && (!seeOnly || toPlayer.canSee(e))) {
 				if (d < mr) {
 					mr = d;
 					entity = e;
@@ -75,16 +78,21 @@ public final class WorldUtils {
 	}
 
 	public static PlayerEntity findNearestPlayer(PlayerEntity toPlayer, float range, boolean seeOnly, boolean excludeFriends) {
+		if (toPlayer == null || mc.world == null) return null;
 		float minRange = Float.MAX_VALUE;
 		PlayerEntity minPlayer = null;
+		Friends friends = System.INSTANCE != null && System.INSTANCE.getModuleManager() != null
+				? System.INSTANCE.getModuleManager().getModule(Friends.class) : null;
+		boolean checkFriends = excludeFriends && friends != null && friends.disableAimAssist.getValue()
+				&& System.INSTANCE.getFriendManager() != null;
 
 		for (PlayerEntity player : mc.world.getPlayers()) {
 			float distance = (float) distance(toPlayer.getEntityPos(), player.getEntityPos());
 
-			if(excludeFriends && System.INSTANCE.getModuleManager().getModule(Friends.class).disableAimAssist.getValue() && System.INSTANCE.getFriendManager().isFriend(player))
+			if (checkFriends && System.INSTANCE.getFriendManager().isFriend(player))
 				continue;
 
-			if (player != toPlayer && distance <= range && player.canSee(toPlayer) == seeOnly) {
+			if (player != toPlayer && distance <= range && (!seeOnly || toPlayer.canSee(player))) {
 				if (distance < minRange) {
 					minRange = distance;
 					minPlayer = player;
@@ -119,16 +127,15 @@ public final class WorldUtils {
 		if (entity == null || mc.world == null) return null;
 
 		double d = distance;
-		Vec3d cameraPosVec = entity.getCameraPosVec(RenderUtils.tickProgress());
+		Vec3d cameraPosVec = entity.getCameraPosVec(1.0f);
 		Vec3d rotationVec = getPlayerLookVec(yaw, pitch);
 		Vec3d range = cameraPosVec.add(rotationVec.x * d, rotationVec.y * d, rotationVec.z * d);
 
 		HitResult result = mc.world.raycast(new RaycastContext(cameraPosVec, range, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, entity));
 
 		double e = d * d;
-		d = distance;
 
-		if (result != null) {
+		if (result != null && result.getType() != HitResult.Type.MISS) {
 			e = result.getPos().squaredDistanceTo(cameraPosVec);
 		}
 
@@ -142,8 +149,8 @@ public final class WorldUtils {
 			Vec3d vec3d4 = entityHitResult.getPos();
 			double g = cameraPosVec.squaredDistanceTo(vec3d4);
 
-			if ((distance > distance && g > Math.pow(distance, 2)) || (g < e || result == null)) {
-				result = g > Math.pow(distance, 2)
+			if (g < e || result == null || result.getType() == HitResult.Type.MISS) {
+				result = g > distance * distance
 						? BlockHitResult.createMissed(vec3d4, Direction.getFacing(rotationVec.x, rotationVec.y, rotationVec.z), BlockPos.ofFloored(vec3d4))
 						: entityHitResult;
 			}
@@ -152,14 +159,27 @@ public final class WorldUtils {
 		return result;
 	}
 
+	private static boolean readyForInteraction() {
+		return mc.player != null && !mc.player.isRiding() && mc.world != null && mc.interactionManager != null
+				&& mc.player.isAlive() && !mc.player.isSpectator() && !mc.player.isUsingItem()
+				&& mc.currentScreen == null && mc.getOverlay() == null && AntibanbyDaduncs.isWindowReady(mc)
+				&& !mc.interactionManager.isBreakingBlock()
+				&& mc.player.getMainHandStack().isItemEnabled(mc.world.getEnabledFeatures());
+	}
 
-	/** Run a module's use request through vanilla targeting, fallback, and swing handling. */
 	public static boolean useItem(PlayerEntity player, Hand hand) {
-		if (player == null || player != mc.player || hand != Hand.MAIN_HAND
-				|| mc.interactionManager == null || mc.world == null || mc.currentScreen != null
-				|| player.isUsingItem()
-				|| !dlindustries.uk.daduncs.managers.AntibanbyDaduncs.canUseItemNow(hand)) return false;
-		return dlindustries.uk.daduncs.managers.InputContext.moduleItemUse(hand, player.getStackInHand(hand).getItem().getRegistryEntry().registryKey(), () -> {
+		return useItem(player, hand, false);
+	}
+
+	// A one-shot bind is also satisfied when a block or entity consumes the click.
+	public static boolean useOnce(PlayerEntity player, Hand hand) {
+		return useItem(player, hand, true);
+	}
+
+	private static boolean useItem(PlayerEntity player, Hand hand, boolean acceptTarget) {
+		if (player != mc.player || hand != Hand.MAIN_HAND || !readyForInteraction()
+				|| !AntibanbyDaduncs.canUseItemNow(hand)) return false;
+		Runnable action = () -> {
 			float yaw = player.getYaw(), pitch = player.getPitch();
 			HitResult previousHit = mc.crosshairTarget;
 			Entity previousTarget = mc.targetedEntity;
@@ -176,14 +196,42 @@ public final class WorldUtils {
 				mc.crosshairTarget = previousHit;
 				mc.targetedEntity = previousTarget;
 			}
-		});
+		};
+		if (acceptTarget) return dlindustries.uk.daduncs.managers.InputContext.moduleUse(action);
+		return dlindustries.uk.daduncs.managers.InputContext.moduleItemUse(hand, player.getStackInHand(hand).getItem().getRegistryEntry().registryKey(), action);
+	}
+
+	public static void refreshCrosshairTarget() {
+		if (mc != null && !dlindustries.uk.daduncs.utils.rotation.SilentRot.on()
+				&& mc.gameRenderer != null && mc.getCameraEntity() != null) {
+			mc.gameRenderer.updateCrosshairTarget(1.0f);
+		}
+	}
+
+	public enum BlockUse { DEFERRED, DISPATCHED, MAIN_HAND_ACCEPTED }
+
+	public static boolean useTargetedBlock(BlockHitResult hit) {
+		return tryUseTargetedBlock(hit) == BlockUse.MAIN_HAND_ACCEPTED;
+	}
+
+	public static BlockUse tryUseTargetedBlock(BlockHitResult hit) {
+		if (dlindustries.uk.daduncs.utils.rotation.SilentRot.on()
+				|| !readyForInteraction() || hit == null || mc.crosshairTarget != hit
+				|| !AntibanbyDaduncs.canStartItemUseNow()
+				|| !AntibanbyDaduncs.canInteractBlockNow(Hand.MAIN_HAND, hit)) return BlockUse.DEFERRED;
+		boolean accepted = dlindustries.uk.daduncs.managers.InputContext.moduleBlockUse(
+				((MinecraftClientAccessor) mc)::invokeDoItemUse);
+		return accepted ? BlockUse.MAIN_HAND_ACCEPTED : BlockUse.DISPATCHED;
 	}
 
 	public static boolean placeBlock(BlockHitResult blockHit, boolean swingHand) {
-		if (mc.player == null || mc.interactionManager == null || blockHit == null) return false;
-		if (!dlindustries.uk.daduncs.managers.AntibanbyDaduncs.canBlockActionNow()) return false;
+		if (!readyForInteraction() || blockHit == null || blockHit.getType() != HitResult.Type.BLOCK
+				|| !AntibanbyDaduncs.canInteractBlockNow(Hand.MAIN_HAND, blockHit)) return false;
 		ActionResult result = mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, blockHit);
-		if (dlindustries.uk.daduncs.managers.AntibanbyDaduncs.shouldSwing(result) && swingHand) mc.player.swingHand(Hand.MAIN_HAND);
+		if (result.isAccepted()) {
+			((MinecraftClientAccessor) mc).setItemUseCooldown(4);
+		}
+		if (AntibanbyDaduncs.shouldSwing(result) && swingHand) mc.player.swingHand(Hand.MAIN_HAND);
 		return result.isAccepted();
 	}
 
@@ -212,7 +260,6 @@ public final class WorldUtils {
 				.filter(c -> mc.world.isChunkLoaded(c.x, c.z))
 				.map(c -> mc.world.getChunk(c.x, c.z)).filter(Objects::nonNull);
 	}
-
 
 	public static boolean isShieldFacingAway(PlayerEntity player) {
 		if (mc.player == null || player == null) return false;
@@ -250,9 +297,14 @@ public final class WorldUtils {
 	}
 
 	public static boolean doesRaycastHitEntity(PlayerEntity player, Entity target, double maxReach) {
-		if (player == null || target == null || mc.world == null) return false;
+		if (player == null) return false;
+		return doesRaycastHitEntity(player, target, player.getYaw(), player.getPitch(), maxReach);
+	}
+
+	public static boolean doesRaycastHitEntity(PlayerEntity player, Entity target, float yaw, float pitch, double maxReach) {
+		if (player == null || target == null || mc.world == null || maxReach <= 0.0) return false;
 		Vec3d eyePos = player.getEyePos();
-		Vec3d lookVec = getPlayerLookVec(player);
+		Vec3d lookVec = getPlayerLookVec(yaw, pitch);
 		Vec3d reachVec = eyePos.add(lookVec.multiply(maxReach));
 		var entityHit = target.getBoundingBox().raycast(eyePos, reachVec);
 		if (entityHit.isEmpty()) return false;
@@ -260,7 +312,7 @@ public final class WorldUtils {
 		if (blockHit.getType() == HitResult.Type.BLOCK && blockHit.getPos().squaredDistanceTo(eyePos) < entityHit.get().squaredDistanceTo(eyePos)) {
 			return false;
 		}
-		// Vanilla selects the first hittable entity, not an arbitrary tracked target.
+
 		Box search = player.getBoundingBox().stretch(lookVec.multiply(maxReach)).expand(1.0);
 		EntityHitResult nearest = ProjectileUtil.raycast(player, eyePos, reachVec, search,
 				entity -> !entity.isSpectator() && entity.canHit(), maxReach * maxReach);
@@ -278,12 +330,39 @@ public final class WorldUtils {
 		return player.getAttackCooldownProgress(0.5F) > 0.9F && player.fallDistance > 0.0F && !player.isOnGround() && !player.isClimbing() && !player.isSubmergedInWater() && !player.hasStatusEffect(StatusEffects.BLINDNESS) && target instanceof LivingEntity;
 	}
 
-	public static void hitEntity(Entity entity, boolean swingHand) {
-		if (mc.player == null || mc.interactionManager == null || mc.currentScreen != null || entity == null) return;
-		if (!dlindustries.uk.daduncs.managers.AntibanbyDaduncs.canAttackNow()) return;
+	public static boolean hitEntity(Entity entity, boolean swingHand) {
+		if (!readyForInteraction() || entity == null || entity.isRemoved() || entity.getEntityWorld() != mc.world
+				|| mc.player.isRiding() || ((MinecraftClientAccessor) mc).getAttackCooldown() > 0
+				|| !AntibanbyDaduncs.canAttackNow()) return false;
+		ItemStack main = mc.player.getMainHandStack();
+		if (main.contains(DataComponentTypes.PIERCING_WEAPON) || mc.player.isBelowMinimumAttackCharge(main, 0)) return false;
+		var range = main.get(DataComponentTypes.ATTACK_RANGE);
+		if (range != null) {
+			HitResult effectiveHit = mc.crosshairTarget;
+			if (dlindustries.uk.daduncs.utils.rotation.SilentRot.on()) {
+				float prevYaw = mc.player.getYaw();
+				float prevPitch = mc.player.getPitch();
+				try {
+					mc.player.setYaw(dlindustries.uk.daduncs.utils.rotation.SilentRot.yaw());
+					mc.player.setPitch(MathHelper.clamp(dlindustries.uk.daduncs.utils.rotation.SilentRot.pitch(), -90.0f, 90.0f));
+					effectiveHit = mc.player.getCrosshairTarget(1.0f, mc.player);
+				} finally {
+					mc.player.setYaw(prevYaw);
+					mc.player.setPitch(prevPitch);
+				}
+			}
+			if (!(effectiveHit instanceof EntityHitResult hit)
+					|| hit.getEntity() != entity || !range.isWithinRange(mc.player, hit.getPos())) {
+				return false;
+			}
+		}
 		mc.interactionManager.attackEntity(mc.player, entity);
-
-		if (swingHand)
+		if (!AntibanbyDaduncs.isAttackSent()) return false;
+		if (swingHand) {
 			mc.player.swingHand(Hand.MAIN_HAND);
+		} else if (mc.getNetworkHandler() != null) {
+			mc.getNetworkHandler().sendPacket(new net.minecraft.network.packet.c2s.play.HandSwingC2SPacket(Hand.MAIN_HAND));
+		}
+		return true;
 	}
 }

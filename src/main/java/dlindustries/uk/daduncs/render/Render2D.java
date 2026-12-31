@@ -98,6 +98,17 @@ public final class Render2D {
 		Draw.stairFill(context, x, y, width + round, height, above, below, bend(round), blur, color, opacity);
 	}
 
+	public static void drawHudShadow(DrawContext context, float x, float y, float width, float height,
+									 float round, float strength) {
+		if (strength <= 0f) return;
+
+		float radius = bend(round);
+		int soft = Theme.fade(0x66000000, strength);
+		int close = Theme.fade(0x50000000, strength);
+		Draw.fade(context, x, y + 2.5f, width, height, radius, 6f, soft, soft, soft, soft, 35f);
+		Draw.fade(context, x, y + 1f, width, height, radius, 2f, close, close, close, close, 35f);
+	}
+
 	public static void drawFade(DrawContext context, float x, float y, float width, float height, float round, float spread, int left, int right) {
 		Draw.fade(context, x, y, width, height, bend(round), spread, left, left, right, right, 60f);
 	}
@@ -131,6 +142,11 @@ public final class Render2D {
 
 	public static void drawLine(DrawContext context, float[] points, float[] widths, int color) {
 		Draw.line(context, points, widths, color);
+	}
+
+	public static void drawCheck(DrawContext context, float x, float y, int color) {
+		drawLine(context, new float[]{x - 3.5f, y, x - 1, y + 2.5f, x + 3.5f, y - 2.5f},
+				new float[]{0.85f, 0.85f, 0.85f}, color);
 	}
 
 	public static void drawCircle(DrawContext context, float x, float y, float radius, int color) {

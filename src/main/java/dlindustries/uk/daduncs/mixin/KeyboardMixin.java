@@ -22,31 +22,53 @@ package dlindustries.uk.daduncs.mixin;
 
 import dlindustries.uk.daduncs.event.EventManager;
 import dlindustries.uk.daduncs.event.events.ButtonListener;
-import dlindustries.uk.daduncs.managers.Recorder;
+import dlindustries.uk.daduncs.managers.LowPriorityCoordinator;
+import dlindustries.uk.daduncs.module.modules.client.ClickGUI;
 import net.minecraft.client.Keyboard;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.input.KeyInput;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Keyboard.class)
 public class KeyboardMixin {
+	@Unique private final java.util.Set<Integer> system$menuKeys = new java.util.HashSet<>();
+
 	@Shadow
 	@Final
 	private MinecraftClient client;
 
-	@Inject(method = "onKey", at = @At("HEAD"))
+	@Inject(method = "onKey", at = @At("HEAD"), cancellable = true)
 	private void onPress(long window, int action, KeyInput input, CallbackInfo ci) {
-		if (window != client.getWindow().getHandle()) return;
+		if (client == null || client.getWindow() == null || window != client.getWindow().getHandle()) return;
 		dlindustries.uk.daduncs.utils.KeyUtils.onScanCode(input.scancode(), action);
-		Recorder tm = Recorder.getInstance();
-		if (tm != null) {
-			tm.recordKey(input.key(), input.scancode(), action, input.modifiers());
+		var screen = client.currentScreen;
+		// A held menu key still belongs to that press after an animated close.
+		if (action == org.lwjgl.glfw.GLFW.GLFW_REPEAT) {
+			if (system$menuKeys.contains(input.key()) && !ClickGUI.ours(screen)) {
+				ci.cancel();
+				return;
+			}
+		} else {
+			system$menuKeys.remove(input.key());
 		}
+		boolean blocked = LowPriorityCoordinator.isManagedScreen(screen);
 		EventManager.fire(new ButtonListener.ButtonEvent(input.key(), window, action));
+		var after = client.currentScreen;
+		// Opening the menu also owns the initial press. Escape can close it
+		// while the shortcut is still down and generating key repeats.
+		if (action == org.lwjgl.glfw.GLFW.GLFW_PRESS && (ClickGUI.ours(screen) || ClickGUI.ours(after))) {
+			system$menuKeys.add(input.key());
+		}
+		// A shortcut that closed this GUI must not click through to the screen below.
+		if (action != org.lwjgl.glfw.GLFW.GLFW_RELEASE
+				&& (blocked || (screen != after && ClickGUI.ours(screen)))) {
+			ci.cancel();
+		}
 	}
 }

@@ -61,7 +61,13 @@ public final class ProfileManager {
 		try {
 			if (Files.size(path) > 10 * 1024 * 1024) return;
 			String content = Files.readString(path, StandardCharsets.UTF_8);
-			JsonObject profile = gson.fromJson(content, JsonObject.class);
+			applyProfile(gson.fromJson(content, JsonObject.class), keepGui);
+		} catch (Throwable ignored) {
+		}
+	}
+
+	void applyProfile(JsonObject profile, boolean keepGui) {
+		try {
 			if (profile == null) return;
 
 			if (System.INSTANCE == null || System.INSTANCE.getModuleManager() == null) return;
@@ -69,7 +75,13 @@ public final class ProfileManager {
 			for (Module module : System.INSTANCE.getModuleManager().getModules()) {
 				try {
 					String moduleName = module.getName().toString();
-					if (!profile.has(moduleName)) continue;
+					if (!profile.has(moduleName)) {
+						try {
+							module.resetExtra();
+						} catch (Throwable ignored) {
+						}
+						continue;
+					}
 
 					JsonElement moduleElement = profile.get(moduleName);
 					if (!moduleElement.isJsonObject()) continue;
@@ -77,7 +89,13 @@ public final class ProfileManager {
 
 					if (moduleConfig.has("hudX") && moduleConfig.has("hudY")) {
 						try {
-							HudEditor.place(module, moduleConfig.get("hudX").getAsInt(), moduleConfig.get("hudY").getAsInt());
+							int x = moduleConfig.get("hudX").getAsInt();
+							int y = moduleConfig.get("hudY").getAsInt();
+							HudEditor.place(module, x, y);
+							if (moduleConfig.has("hudAnchorWidth")) {
+								int width = moduleConfig.get("hudAnchorWidth").getAsInt();
+								if (width > 0 && width <= 65535) HudEditor.place(module, x, y, width);
+							}
 						} catch (Throwable ignored) {
 						}
 					}
@@ -87,7 +105,11 @@ public final class ProfileManager {
 							String settingName = setting.getName().toString();
 
 							if (!moduleConfig.has(settingName)) {
-								if (settingName.equals("Airplace key - HOLD") && moduleConfig.has("Activate key - HOLD")) {
+								if (moduleName.equals("DHand") && settingName.equals("Totem Slot") && moduleConfig.has("Slot")) {
+									settingName = "Slot";
+								} else if (moduleName.equals("Ledge Dash Prepare") && settingName.equals("Pearl Landing Range") && moduleConfig.has("Range")) {
+									settingName = "Range";
+								} else if (settingName.equals("Airplace key - HOLD") && moduleConfig.has("Activate key - HOLD")) {
 									settingName = "Activate key - HOLD";
 								} else if (settingName.equals("Activate key - HOLD") && moduleConfig.has("Airplace key - HOLD")) {
 									settingName = "Airplace key - HOLD";
@@ -120,6 +142,7 @@ public final class ProfileManager {
 							} else if (setting instanceof bind keybindSetting) {
 								if (settingJson.isJsonPrimitive()) {
 									keybindSetting.setKey(settingJson.getAsInt());
+									keybindSetting.setHold(false);
 									if (keybindSetting.isModuleKey()) {
 										module.setKey(settingJson.getAsInt());
 									}
@@ -131,9 +154,7 @@ public final class ProfileManager {
 											module.setKey(bObj.get("key").getAsInt());
 										}
 									}
-									if (bObj.has("hold")) {
-										keybindSetting.setHold(bObj.get("hold").getAsBoolean());
-									}
+									keybindSetting.setHold(bObj.has("hold") && bObj.get("hold").getAsBoolean());
 								}
 							} else if (setting instanceof string stringSetting) {
 								if (settingJson.isJsonPrimitive()) {
@@ -150,6 +171,11 @@ public final class ProfileManager {
 							}
 						} catch (Throwable ignored) {
 						}
+					}
+
+					try {
+						module.readExtra(moduleConfig);
+					} catch (Throwable ignored) {
 					}
 
 					if (moduleConfig.has("enabled") && moduleConfig.get("enabled").isJsonPrimitive()) {
@@ -227,6 +253,8 @@ public final class ProfileManager {
 			if (HudEditor.placed(module)) {
 				moduleConfig.addProperty("hudX", HudEditor.x(module, 0));
 				moduleConfig.addProperty("hudY", HudEditor.y(module, 0));
+				int width = HudEditor.anchorWidth(module);
+				if (width > 0) moduleConfig.addProperty("hudAnchorWidth", width);
 			}
 
 			for (Setting<?> setting : module.getSettings()) {
@@ -241,7 +269,14 @@ public final class ProfileManager {
 				} else if (setting instanceof number numberSetting) {
 					moduleConfig.addProperty(settingName, numberSetting.getValue());
 				} else if (setting instanceof bind keybindSetting) {
-					moduleConfig.addProperty(settingName, keybindSetting.getKey());
+					if (keybindSetting.isHold()) {
+						JsonObject bindObj = new JsonObject();
+						bindObj.addProperty("key", keybindSetting.getKey());
+						bindObj.addProperty("hold", true);
+						moduleConfig.add(settingName, bindObj);
+					} else {
+						moduleConfig.addProperty(settingName, keybindSetting.getKey());
+					}
 				} else if (setting instanceof string stringSetting) {
 					moduleConfig.addProperty(settingName, stringSetting.getValue());
 				} else if (setting instanceof range minMaxSetting) {
@@ -250,6 +285,11 @@ public final class ProfileManager {
 					minMaxObject.addProperty("max", minMaxSetting.getMaxValue());
 					moduleConfig.add(settingName, minMaxObject);
 				}
+			}
+
+			try {
+				module.writeExtra(moduleConfig);
+			} catch (Throwable ignored) {
 			}
 
 			profile.add(module.getName().toString(), moduleConfig);

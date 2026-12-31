@@ -20,9 +20,12 @@
 
 package dlindustries.uk.daduncs.module.setting;
 
+import java.util.function.Consumer;
+
 public final class bool extends Setting<bool> {
 	private boolean value;
 	private final boolean originalValue;
+	private Consumer<Boolean> onChange;
 
 	public bool(CharSequence name, boolean value) {
 		super(name);
@@ -30,12 +33,21 @@ public final class bool extends Setting<bool> {
 		this.originalValue = value;
 	}
 
+	public bool setOnChange(Consumer<Boolean> onChange) {
+		this.onChange = onChange;
+		return this;
+	}
+
 	public void toggle() {
 		setValue(!value);
 	}
 
 	public void setValue(boolean value) {
+		boolean changed = this.value != value;
 		this.value = value;
+		if (changed && onChange != null) {
+			onChange.accept(value);
+		}
 	}
 
 	public boolean getOriginalValue() {

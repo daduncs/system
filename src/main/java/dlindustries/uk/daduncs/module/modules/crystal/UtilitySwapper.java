@@ -23,6 +23,8 @@ package dlindustries.uk.daduncs.module.modules.crystal;
 import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.event.events.ButtonListener;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
+import dlindustries.uk.daduncs.managers.InputContext;
+import dlindustries.uk.daduncs.mixin.KeyBindingAccessor;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.setting.bind;
@@ -34,7 +36,6 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.item.AxeItem;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.minecraft.screen.slot.SlotActionType;
 import dlindustries.uk.daduncs.utils.KeyUtils;
 import net.minecraft.util.Hand;
 import org.lwjgl.glfw.GLFW;
@@ -59,7 +60,6 @@ public final class UtilitySwapper extends Module implements TickListener, Button
             .setTag(EncryptedString.of("READ DESC"))
             .setShowDescription(true);
 
-
     private final bind axeSwap = new bind(EncryptedString.of("Axe Swap"), GLFW.GLFW_KEY_UNKNOWN, false)
             .setDescription(EncryptedString.of("Press/Hold to ensure an axe is in the utility slot"));
 
@@ -72,6 +72,7 @@ public final class UtilitySwapper extends Module implements TickListener, Button
     private InventoryScreen swapScreen;
     private boolean screenOpened;
     private boolean shieldEquippedThisHold;
+    private int sharedUseSlot = -1;
 
     public UtilitySwapper() {
         super(EncryptedString.of("Utility Swapper"),
@@ -79,6 +80,10 @@ public final class UtilitySwapper extends Module implements TickListener, Button
                 -1,
                 Category.CRYSTAL);
         addSettings(slotSwitchDelay, itemPickupDelay, utilitySlot, shieldActivation, axeSwap);
+    }
+
+    public boolean isBusy() {
+        return isSwapping || requested != null;
     }
 
     @Override
@@ -102,10 +107,21 @@ public final class UtilitySwapper extends Module implements TickListener, Button
     }
 
     @Override
+    public void onPlayerChanged() {
+        switchTimer = 0;
+        shieldEquippedThisHold = false;
+        resetRequest();
+    }
+
+    @Override
     public void onButtonPress(ButtonEvent event) {
+        if (event.button == GLFW.GLFW_KEY_UNKNOWN) return;
         if (event.button == shieldActivation.getKey() && event.action == GLFW.GLFW_RELEASE
-                && event.window == mc.getWindow().getHandle()) shieldEquippedThisHold = false;
-        // Axe accepts taps between ticks. Shield progression requires a physical hold.
+                && event.window == mc.getWindow().getHandle()) {
+            shieldEquippedThisHold = false;
+            sharedUseSlot = -1;
+        }
+
         if (event.action != GLFW.GLFW_PRESS || mc.currentScreen != null
                 || mc.player == null || !mc.isWindowFocused()
                 || event.window != mc.getWindow().getHandle()) return;
@@ -121,10 +137,18 @@ public final class UtilitySwapper extends Module implements TickListener, Button
     @Override
     public void onTick() {
         if (mc.player == null || mc.world == null || mc.interactionManager == null
-                || mc.player.isSpectator() || !mc.player.isAlive() || mc.getOverlay() != null || !mc.isWindowFocused()) {
+                || mc.player.isSpectator() || !mc.player.isAlive() || mc.player.isDead()) {
             shieldEquippedThisHold = false;
-            closeOwnScreen();
             resetRequest();
+            return;
+        }
+        if (mc.getOverlay() != null || !mc.isWindowFocused()) {
+            shieldEquippedThisHold = false;
+            if (swapScreen != null && mc.currentScreen == swapScreen) {
+                pendingClose = true;
+            } else {
+                resetRequest();
+            }
             return;
         }
         if (requestPlayer != null && requestPlayer != mc.player) {
@@ -139,8 +163,11 @@ public final class UtilitySwapper extends Module implements TickListener, Button
         if (!shieldPressed) {
             shieldEquippedThisHold = false;
             if (requested == Utility.SHIELD) {
-                closeOwnScreen();
-                resetRequest();
+                if (swapScreen != null && mc.currentScreen == swapScreen) {
+                    pendingClose = true;
+                } else {
+                    resetRequest();
+                }
             }
         }
 
@@ -148,7 +175,13 @@ public final class UtilitySwapper extends Module implements TickListener, Button
             if (mc.currentScreen != swapScreen) {
                 if (!screenOpened && InventoryUtils.canOpenPlayerInventory() && !AntibanbyDaduncs.isInventoryOpenReserved()) {
                     if (!AntibanbyDaduncs.canInventoryActionNow()) return;
-                    // Retry only while the original screen request is still valid.
+                    if (mc.interactionManager.isBreakingBlock()) {
+                        if (!AntibanbyDaduncs.isDiggingSent()) {
+                            mc.interactionManager.cancelBlockBreaking();
+                        }
+                        return;
+                    }
+
                     mc.setScreen(swapScreen);
                     screenOpened = mc.currentScreen == swapScreen;
                     return;
@@ -158,6 +191,7 @@ public final class UtilitySwapper extends Module implements TickListener, Button
             }
             screenOpened = true;
             if (pendingClose) {
+                if (!AntibanbyDaduncs.canInventoryActionNow()) return;
                 closeOwnScreen();
                 resetRequest();
                 return;
@@ -185,7 +219,24 @@ public final class UtilitySwapper extends Module implements TickListener, Button
     }
 
     private void handleShield() {
-        if (equippedShieldHand() != null) {
+        // Only a queued shared click starts tracking. A physical hold can
+        // also come from a screen that has already consumed the click.
+        int selected = mc.player.getInventory().getSelectedSlot();
+        var use = (KeyBindingAccessor) mc.options.useKey;
+        if (sharedUseSlot < 0 && use.getTimesPressed() > 0
+                && use.getBoundKey().getCode() == shieldActivation.getKey()) {
+            sharedUseSlot = selected;
+        }
+
+        int slot = InputContext.queuedHotbarSlot();
+        boolean activationNumber = slot >= 0
+                && ((KeyBindingAccessor) mc.options.hotbarKeys[slot]).getBoundKey().getCode() == shieldActivation.getKey();
+        // Drop can delay the switch until after the click was consumed.
+        // Respect a wheel change or a separate number during that wait.
+        boolean manualChoice = sharedUseSlot >= 0
+                && (selected != sharedUseSlot || (slot >= 0 && !activationNumber));
+        if (equippedShieldHand() != null || manualChoice
+                || (slot >= 0 && mc.player.getInventory().getStack(slot).isOf(Items.SHIELD))) {
             shieldEquippedThisHold = true;
             resetRequest();
             return;
@@ -196,7 +247,10 @@ public final class UtilitySwapper extends Module implements TickListener, Button
         if (shieldInHotbar == -1) {
             invSwap(item -> item.getItem() == Items.SHIELD);
         } else if (switchTimer <= 0 && !mc.player.isUsingItem() && AntibanbyDaduncs.canSwapSlotNow()
-                && !AntibanbyDaduncs.isSlotPending() && InventoryUtils.setInvSlot(shieldInHotbar)) {
+                && !AntibanbyDaduncs.isSlotPending()) {
+            // Vanilla applies the last queued number before checking held Use.
+            // Avoid an intermediate selection even when two keys are down.
+            if (slot < 0 && !InventoryUtils.setInvSlot(shieldInHotbar)) return;
             shieldEquippedThisHold = true;
             switchTimer = slotSwitchDelay.getValueInt();
             resetRequest();
@@ -223,14 +277,19 @@ public final class UtilitySwapper extends Module implements TickListener, Button
                 resetRequest();
                 return;
             }
+            if (mc.interactionManager.isBreakingBlock()) {
+                if (!AntibanbyDaduncs.isDiggingSent()) {
+                    mc.interactionManager.cancelBlockBreaking();
+                }
+                return;
+            }
             if (mc.player.isUsingItem()) {
                 mc.interactionManager.stopUsingItem(mc.player);
                 return;
             }
             isSwapping = true;
             swapScreen = new InventoryScreen(mc.player);
-            // Vanilla opens the screen first. This releases movement keys so sprint
-            // cannot restart each tick and prevent the inventory from ever opening.
+
             mc.setScreen(swapScreen);
             screenOpened = mc.currentScreen == swapScreen;
             pickupTimer = Math.max(1, itemPickupDelay.getValueInt());
@@ -265,16 +324,7 @@ public final class UtilitySwapper extends Module implements TickListener, Button
         if (sourceSlot != -1) {
             int targetHotbarIndex = utilitySlot.getValueInt() - 1;
 
-            mc.interactionManager.clickSlot(
-                    mc.player.currentScreenHandler.syncId,
-                    sourceSlot,
-                    targetHotbarIndex,
-                    SlotActionType.SWAP,
-                    mc.player
-            );
-
-            // clickSlot can be cancelled before prediction. Do not finish a rejected swap.
-            if (itemFinder.test(mc.player.getInventory().getStack(targetHotbarIndex))) {
+            if (InventoryUtils.swapInventorySlot(swapScreen, sourceSlot, targetHotbarIndex)) {
                 pendingClose = true;
                 switchTimer = slotSwitchDelay.getValueInt();
             }
@@ -297,6 +347,7 @@ public final class UtilitySwapper extends Module implements TickListener, Button
     }
 
     private boolean hasMovementInput() {
+        if (mc.player == null || mc.player.input == null || mc.player.input.playerInput == null) return false;
         var input = mc.player.input.playerInput;
         return input.forward() || input.backward() || input.left() || input.right()
                 || input.jump() || input.sneak() || input.sprint();
@@ -309,7 +360,7 @@ public final class UtilitySwapper extends Module implements TickListener, Button
     }
 
     private boolean isShieldActivationHeld() {
-        return isEnabled() && mc.player != null && mc.player.isAlive() && !mc.player.isSpectator()
+        return isEnabled() && mc != null && mc.player != null && mc.player.isAlive() && !mc.player.isSpectator()
                 && mc.currentScreen == null && mc.getOverlay() == null && mc.isWindowFocused()
                 && isKeyPressed(shieldActivation);
     }
@@ -320,12 +371,16 @@ public final class UtilitySwapper extends Module implements TickListener, Button
 
     private void closeOwnScreen() {
         if (swapScreen != null && mc.currentScreen == swapScreen
-                && mc.player != null && mc.player == requestPlayer) {
+                && mc.player != null && mc.player == requestPlayer
+                && mc.player.isAlive() && !mc.player.isDead() && !mc.player.isSpectator()
+                && mc.isWindowFocused() && mc.getOverlay() == null
+                && AntibanbyDaduncs.canInventoryActionNow()) {
             mc.player.closeHandledScreen();
         }
     }
 
     private void resetRequest() {
+        sharedUseSlot = -1;
         requested = null;
         requestPlayer = null;
         swapScreen = null;

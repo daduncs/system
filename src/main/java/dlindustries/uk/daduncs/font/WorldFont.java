@@ -57,10 +57,19 @@ public final class WorldFont {
 		return wide;
 	}
 
-	public static void vanilla(MatrixStack matrices, CharSequence text, int color) {
+	public static void vanilla(MatrixStack matrices, CharSequence text, int color, boolean outline) {
 		try (BufferAllocator allocator = new BufferAllocator(2048)) {
 			VertexConsumerProvider.Immediate immediate = VertexConsumerProvider.immediate(allocator);
 
+			if (outline) {
+				int edge = (color & 0xFF000000) | 0x141120;
+				for (int i = 0; i < 4; i++) {
+					float shift = i % 2 == 0 ? -0.45f : 0.45f;
+					dlindustries.uk.daduncs.System.mc.textRenderer.draw(text.toString(), i < 2 ? shift : 0, i < 2 ? 0 : shift,
+							edge, false, matrices.peek().getPositionMatrix(), immediate,
+							net.minecraft.client.font.TextRenderer.TextLayerType.NORMAL, 0, 0xF000F0);
+				}
+			}
 			dlindustries.uk.daduncs.System.mc.textRenderer.draw(text.toString(), 0f, 0f, color, false,
 					matrices.peek().getPositionMatrix(), immediate,
 					net.minecraft.client.font.TextRenderer.TextLayerType.NORMAL, 0, 0xF000F0);
@@ -78,7 +87,7 @@ public final class WorldFont {
 	}
 
 	public static void draw(GlyphPageFontRenderer font, MatrixStack matrices, CharSequence text,
-							int hot, int cold, float phase, float gone, float born, float spread) {
+							int hot, int cold, float phase, float gone, float born, float spread, boolean outline) {
 		GlyphPage page = font.page();
 		Identifier texture = page.texture();
 
@@ -104,7 +113,8 @@ public final class WorldFont {
 
 				quad(buffer, matrix, cursor, glyph, atlas,
 						shade(hot, cold, slice, phase), shade(hot, cold, stop, phase),
-						ramp(gone, slice, 0.35f), ramp(born, slice, 0.55f), spread);
+
+						ramp(gone, slice, 0.35f), ramp(born, slice, 0.55f), outline ? -spread : spread);
 
 				cursor += glyph.getWidth() - PAD;
 			}

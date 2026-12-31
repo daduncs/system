@@ -47,7 +47,6 @@ public final class GlyphPageFontRenderer {
 	private final GlyphPage italicGlyphPage;
 	private final GlyphPage boldItalicGlyphPage;
 
-
 	GlyphPage page() {
 		return regularGlyphPage;
 	}

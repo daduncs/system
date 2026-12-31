@@ -29,16 +29,13 @@ import dlindustries.uk.daduncs.managers.FriendManager;
 import dlindustries.uk.daduncs.managers.LyricsManager;
 import dlindustries.uk.daduncs.managers.MediaManager;
 import dlindustries.uk.daduncs.managers.ProfileManager;
-import dlindustries.uk.daduncs.managers.Recorder;
 import dlindustries.uk.daduncs.module.ModuleManager;
 import dlindustries.uk.daduncs.utils.rotation.RotatorManager;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
 
-import java.io.File;
 import java.io.IOException;
-import java.net.*;
 
 @SuppressWarnings("all")
 public final class System {
@@ -51,11 +48,9 @@ public final class System {
 	public AccentManager accentManager;
 	public MediaManager mediaManager;
 	public LyricsManager lyricsManager;
-	public Recorder recorder;
 	public dlindustries.uk.daduncs.managers.UpdateManager updateManager;
 	public static MinecraftClient mc;
-	public final String version = FabricLoader.getInstance().getModContainer("marlowcrystal")
-			.orElseThrow().getMetadata().getCustomValue("system:version").getAsString();
+	public final String version = resolveVersion();
 	public static boolean BETA;
 	public static System INSTANCE;
 	public boolean guiInitialized;
@@ -63,15 +58,12 @@ public final class System {
 	public dlindustries.uk.daduncs.argonsui.ClickGui argonGui;
 	private dlindustries.uk.daduncs.gui.muon.MuonGui muonGui;
 	public Screen previousScreen = null;
-	public long lastModified;
-	public File systemJar;
 
 	public System() throws InterruptedException, IOException {
 		INSTANCE = this;
 		Sounds.init();
 		this.eventManager = new EventManager();
 		this.eventManager.add(dlindustries.uk.daduncs.event.events.TickListener.class, dlindustries.uk.daduncs.managers.SlotManager.INSTANCE);
-		this.recorder = new Recorder();
 		this.moduleManager = new ModuleManager();
 		this.rotatorManager = new RotatorManager();
 		this.profileManager = new ProfileManager();
@@ -88,7 +80,6 @@ public final class System {
 		this.guiInitialized = false;
 
 		this.configManager.init();
-		this.setLastModified();
 		this.updateManager.fetchAsync();
 	}
 
@@ -124,10 +115,6 @@ public final class System {
 		return eventManager;
 	}
 
-	public Recorder getRecorder() {
-		return recorder;
-	}
-
 	public dlindustries.uk.daduncs.managers.UpdateManager getUpdateManager() {
 		return updateManager;
 	}
@@ -136,19 +123,14 @@ public final class System {
 		return clickGui;
 	}
 
-	public void resetModifiedDate() {
-		this.systemJar.setLastModified(lastModified);
+	private static String resolveVersion() {
+		var metadata = FabricLoader.getInstance().getModContainer(Main.MOD_ID).orElseThrow().getMetadata();
+		var version = metadata.getCustomValue(Main.MOD_ID + ":version");
+		return version == null ? metadata.getVersion().getFriendlyString() : version.getAsString();
 	}
 
 	public String getVersion() {
 		return version;
-	}
-
-	public void setLastModified() {
-		try {
-			this.systemJar = new File(System.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-			this.lastModified = systemJar.lastModified();
-		} catch (URISyntaxException ignored) {}
 	}
 
 	public dlindustries.uk.daduncs.gui.muon.MuonGui muonGui() {

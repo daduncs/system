@@ -28,6 +28,9 @@ public final class Theme {
 	public static final int surface = 0xCC1A1A1A;
 	public static final int card = 0xDB121212;
 	public static final int cardHover = 0xDB151515;
+	public static final int surfaceSolid = 0xFF1A1A1A;
+	public static final int cardSolid = 0xFF121212;
+	public static final int cardHoverSolid = 0xFF161616;
 	public static final int field = 0xB3404046;
 	public static final int text = 0xFFF0F0F0;
 	public static final int muted = 0xFF8A8A8E;
@@ -40,6 +43,7 @@ public final class Theme {
 	public static final float PANEL_ROUND = 12f;
 	public static final float SEARCH_ROUND = 18f;
 	public static final int slot = 0xDB121212;
+	public static final int slotSolid = 0xFF121212;
 
 	private static final float[] paint = new float[6];
 	private static int wantAccent = accent;

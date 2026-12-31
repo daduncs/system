@@ -2,7 +2,6 @@ package dlindustries.uk.daduncs.module.modules.misc;
 
 import dlindustries.uk.daduncs.event.events.HudListener;
 import dlindustries.uk.daduncs.event.events.TickListener;
-import dlindustries.uk.daduncs.imixin.IKeyBinding;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
@@ -17,7 +16,6 @@ import dlindustries.uk.daduncs.utils.rotation.SilentRot;
 import net.minecraft.block.FallingBlock;
 import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemStack;
-import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
@@ -54,6 +52,7 @@ public final class AutoBridge extends Module implements TickListener, HudListene
 	private int idle;
 	private int wait;
 	private int prevSlot = -1;
+	private int bridgeSlot = -1;
 
 	public AutoBridge() {
 		super(EncryptedString.of("AutoBridge"), EncryptedString.of("Helps you bridge."), -1, Category.MISC);
@@ -78,34 +77,65 @@ public final class AutoBridge extends Module implements TickListener, HudListene
 	public void onDisable() {
 		eventManager.remove(TickListener.class, this);
 		eventManager.remove(HudListener.class, this);
-		sneak(false);
+		sneaking = false;
 		SilentRot.stop(this);
 		rotating = false;
 		aiming = false;
 
-		if (prevSlot != -1 && mc.player != null && mc.currentScreen == null && !mc.player.isUsingItem() && AntibanbyDaduncs.canSwapSlotNow() && !AntibanbyDaduncs.isSlotPending()) {
-			InventoryUtils.setInvSlot(prevSlot);
-		}
-		prevSlot = -1;
+		swapBack();
+		prevSlot = bridgeSlot = -1;
 		super.onDisable();
 	}
 
 	@Override
+	public void onPlayerChanged() {
+		sneaking = false;
+		SilentRot.stop(this);
+		rotating = false;
+		aiming = false;
+		yaw = 0;
+		pitch = 0;
+		wantYaw = 0;
+		wantPitch = 0;
+		gcd[0] = 0;
+		gcd[1] = 0;
+		frame = 0;
+		prevSlot = bridgeSlot = -1;
+		wait = 0;
+		idle = 0;
+	}
+
+	@Override
 	public void onTick() {
-		if (mc.player == null || mc.world == null || mc.currentScreen != null) {
-			sneak(false);
+		if (mc.player == null || mc.player.hasVehicle() || mc.world == null || mc.currentScreen != null
+				|| !mc.player.isAlive() || mc.player.isSpectator()
+				|| mc.getOverlay() != null || !mc.isWindowFocused()) {
+			sneaking = false;
+			prevSlot = bridgeSlot = -1;
+			aiming = false;
+			rotating = false;
+			SilentRot.stop(this);
 			return;
 		}
 
-		if (mode.isMode(Mode.Manual)) manual();
-		else auto();
+		if (bridgeSlot != -1 && mc.player.getInventory().getSelectedSlot() != bridgeSlot) {
+			prevSlot = bridgeSlot = -1;
+		}
+		if (mode.isMode(Mode.Manual)) {
+			if (rotating) {
+				SilentRot.stop(this);
+				rotating = aiming = false;
+			}
+			swapBack();
+			manual();
+		} else auto();
 	}
 
 	private void manual() {
 		boolean bridging = mc.options.useKey.isPressed() && mc.player.isOnGround()
 				&& mc.player.getMainHandStack().getItem() instanceof BlockItem;
 
-		sneak(bridging && overAir(2));
+		sneaking = bridging && overAir(2);
 	}
 
 	@Override
@@ -115,6 +145,7 @@ public final class AutoBridge extends Module implements TickListener, HudListene
 		frame = now;
 
 		if (!rotating || mc.player == null || !mode.isMode(Mode.Auto)) return;
+		if (mc.currentScreen != null || !SilentRot.isAvailableTo(this)) return;
 
 		float toYaw = aiming ? wantYaw : mc.player.getYaw();
 		float toPitch = aiming ? wantPitch : mc.player.getPitch();
@@ -144,7 +175,7 @@ public final class AutoBridge extends Module implements TickListener, HudListene
 		int block = blockSlot();
 		BlockHitResult face = block == -1 ? null : target();
 
-		sneak(block != -1 && mc.player.isOnGround() && overAir(2.5));
+		sneaking = block != -1 && mc.player.isOnGround() && overAir(2.5);
 
 		if (face == null) {
 			if (++idle > 6) {
@@ -155,21 +186,25 @@ public final class AutoBridge extends Module implements TickListener, HudListene
 		}
 
 		idle = 0;
+		if (!SilentRot.isAvailableTo(this)) return;
 		aim(RotationUtils.getDirection(mc.player.getEyePos(), face.getPos()));
 
 		if (mc.player.getInventory().getSelectedSlot() != block) {
-			if (prevSlot == -1) prevSlot = mc.player.getInventory().getSelectedSlot();
-			if (!mc.player.isUsingItem() && AntibanbyDaduncs.canSwapSlotNow() && !AntibanbyDaduncs.isSlotPending()) InventoryUtils.setInvSlot(block);
+			int selected = mc.player.getInventory().getSelectedSlot();
+			if (!mc.player.isUsingItem() && InventoryUtils.setInvSlot(block)) {
+				if (prevSlot == -1) prevSlot = selected;
+				bridgeSlot = block;
+			}
 			return;
 		}
 
-		if (wait > 0 || mc.player.isUsingItem() || !AntibanbyDaduncs.canBlockActionNow() || AntibanbyDaduncs.isSlotPending()) return;
+		if (wait > 0 || mc.player.isUsingItem() || AntibanbyDaduncs.isSlotPending()) return;
+		if (mc.interactionManager == null || mc.interactionManager.isBreakingBlock()) return;
+		if (!SilentRot.isAvailableTo(this)) return;
 
 		BlockHitResult ray = ray();
 		if (ray == null || !ray.getBlockPos().equals(face.getBlockPos()) || ray.getSide() != face.getSide()) return;
-
-		if (mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, ray).isAccepted()) {
-			mc.player.swingHand(Hand.MAIN_HAND);
+		if (WorldUtils.placeBlock(ray, true)) {
 			wait = random.nextInt(2);
 		}
 	}
@@ -248,8 +283,10 @@ public final class AutoBridge extends Module implements TickListener, HudListene
 
 	private void aim(Rotation want) {
 		if (!rotating) {
-			yaw = mc.player.getYaw();
-			pitch = mc.player.getPitch();
+			yaw = AntibanbyDaduncs.hasSentRotation() ? AntibanbyDaduncs.getLastSentYaw() : mc.player.getYaw();
+			pitch = AntibanbyDaduncs.hasSentRotation()
+					? MathHelper.clamp(AntibanbyDaduncs.getLastSentPitch(), -90f, 90f)
+					: MathHelper.clamp(mc.player.getPitch(), -90f, 90f);
 			gcd[0] = 0;
 			gcd[1] = 0;
 			rotating = true;
@@ -263,8 +300,9 @@ public final class AutoBridge extends Module implements TickListener, HudListene
 	private void swapBack() {
 		if (prevSlot == -1 || mc.player == null || mc.player.isUsingItem() || !AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()) return;
 
-		InventoryUtils.setInvSlot(prevSlot);
-		prevSlot = -1;
+		if (mc.player.getInventory().getSelectedSlot() != bridgeSlot || InventoryUtils.setInvSlot(prevSlot)) {
+			prevSlot = bridgeSlot = -1;
+		}
 	}
 
 	private boolean overAir(double ahead) {
@@ -274,16 +312,8 @@ public final class AutoBridge extends Module implements TickListener, HudListene
 		return mc.world.getBlockState(under).isReplaceable();
 	}
 
-	private void sneak(boolean on) {
-		if (on) {
-			mc.options.sneakKey.setPressed(true);
-			sneaking = true;
-		} else if (sneaking) {
-			if (mc.options != null) {
-				((IKeyBinding) mc.options.sneakKey).resetPressed();
-			}
-			sneaking = false;
-		}
+	public boolean wantsSneak() {
+		return isEnabled() && sneaking && mc.currentScreen == null && mc.getOverlay() == null && mc.isWindowFocused();
 	}
 
 	private int blockSlot() {

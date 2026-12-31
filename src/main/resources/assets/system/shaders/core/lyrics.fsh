@@ -78,9 +78,20 @@ void main() {
     float lip = clamp((0.3 - abs(grain - gone)) / 0.3, 0.0, 1.0) * step(0.015, gone);
 
     float rise = smoothstep(0.0, 0.85, born);
-    float glow = halo(base, texel, extra + gone * 7.0, low, high) * (0.55 + 0.6 * gone);
+    float glow = halo(base, texel, abs(extra) + gone * 7.0, low, high) * (0.55 + 0.6 * gone);
+    float edge = 0.0;
+    if (extra < 0.0) {
 
-    float alpha = max(body * burn, glow * glow * burn * 0.6) * rise * vertexColor.a;
+        vec2 stepX = vec2(texel.x * 1.35, 0.0);
+        vec2 stepY = vec2(0.0, texel.y * 1.35);
+        float across = max(texture(Sampler0, clamp(base + stepX, low, high)).a,
+            texture(Sampler0, clamp(base - stepX, low, high)).a);
+        float down = max(texture(Sampler0, clamp(base + stepY, low, high)).a,
+            texture(Sampler0, clamp(base - stepY, low, high)).a);
+        edge = max(across, down) * (1.0 - body);
+    }
+
+    float alpha = max(max(body, 0.88 * edge), glow * glow * 0.6) * burn * rise * vertexColor.a;
 
     if (alpha <= 0.003) discard;
 
@@ -91,5 +102,5 @@ void main() {
     colour += glow * vertexColor.rgb * 0.8;
     colour += (1.0 - rise) * EMBER * 0.3;
 
-    fragColor = vec4(colour, alpha) * ColorModulator;
+    fragColor = vec4(mix(colour, vec3(0.055, 0.042, 0.095), edge), alpha) * ColorModulator;
 }

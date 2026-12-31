@@ -20,7 +20,6 @@
 
 package dlindustries.uk.daduncs.managers;
 
-
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.util.hit.EntityHitResult;

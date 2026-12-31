@@ -22,8 +22,10 @@ package dlindustries.uk.daduncs.gui;
 
 import dlindustries.uk.daduncs.module.modules.client.ClickGUI;
 import dlindustries.uk.daduncs.module.setting.Setting;
+import dlindustries.uk.daduncs.module.setting.Status;
 import dlindustries.uk.daduncs.module.setting.bind;
 import dlindustries.uk.daduncs.module.setting.bool;
+import dlindustries.uk.daduncs.module.setting.button;
 import dlindustries.uk.daduncs.module.setting.colour;
 import dlindustries.uk.daduncs.module.setting.mode;
 import dlindustries.uk.daduncs.module.setting.number;
@@ -78,7 +80,7 @@ public final class Row {
 	}
 
 	public int height() {
-		return HEIGHT;
+		return setting instanceof Status ? 32 : HEIGHT;
 	}
 
 	public boolean focused() {
@@ -102,6 +104,10 @@ public final class Row {
 	}
 
 	public void render(DrawContext context, int x, int y, int right, int mouseX, int mouseY, float delta, float alpha) {
+		if (setting instanceof Status status) {
+			TextRenderer.drawStatus(status.value(), context, x, y + height() / 2, right - x, alpha);
+			return;
+		}
 		this.alpha = alpha;
 		this.room = x + labelWidth() + 8;
 		this.hovered = mouseX >= x && mouseX <= right && mouseY >= y && mouseY <= y + HEIGHT;
@@ -153,6 +159,20 @@ public final class Row {
 			renderBind(context, value, right, y);
 		else if (setting instanceof colour value)
 			renderColour(context, value, right, y);
+		else if (setting instanceof button value)
+			renderButton(context, value, right, y);
+	}
+
+	private void renderButton(DrawContext context, button value, int right, int y) {
+		String label = value.getButtonLabel();
+		int badge = Math.max(46, TextRenderer.smallBoldWidth(label) + 18);
+		int left = right - badge;
+		boolean feedback = value.isShowingFeedback();
+
+		Render2D.drawRoundRect(context, left, y + 4, badge, 19, 6,
+				Theme.fade(feedback ? Theme.accent : Theme.field, feedback ? alpha * 0.28f : alpha));
+		TextRenderer.drawSmallBold(label, context, left + (badge - TextRenderer.smallBoldWidth(label)) / 2, y + 11,
+				Theme.fade(feedback ? Theme.accent : Theme.text, alpha));
 	}
 
 	private void renderColour(DrawContext context, colour value, int right, int y) {
@@ -184,8 +204,14 @@ public final class Row {
 		Render2D.drawRoundRect(context, trackLeft + track * knob.get() - size / 2f, line + 2f - size / 2f, size, size, size / 2f, Theme.fade(Theme.knob(), alpha));
 
 		String shown = format(value.getValue(), value.getIncrement());
-
-		if (TextRenderer.lightWidth(shown) > 30)
+		boolean percent = value == ClickGUI.guiSize || ("Size".contentEquals(value.getName())
+				&& value.getMin() == 50 && value.getMax() == 200);
+		if (percent) {
+			shown += "%";
+			Render2D.drawRoundOutline(context, trackLeft + track * knob.get() - size / 2f - 0.75f,
+					line + 1.25f - size / 2f, size + 1.5f, size + 1.5f, size / 2f + 0.75f, 1, Theme.fade(Theme.text, alpha));
+			TextRenderer.drawSmall(shown, context, right - TextRenderer.smallWidth(shown), y + 10, Theme.fade(Theme.text, alpha));
+		} else if (TextRenderer.lightWidth(shown) > 30)
 			TextRenderer.drawSmall(shown, context, right - 34, y + 10, Theme.fade(Theme.text, alpha));
 		else TextRenderer.drawLight(shown, context, right - 34, y + 9, Theme.fade(Theme.text, alpha));
 	}
@@ -223,7 +249,7 @@ public final class Row {
 	}
 
 	private void renderMode(DrawContext context, mode<?> value, int right, int y) {
-		String label = value.getMode().name().replace("_", " ");
+		String label = value.getModeLabel();
 		int count = value.getMode().getDeclaringClass().getEnumConstants().length;
 		int pill = TextRenderer.smallBoldWidth(label) + count * 9 + 20;
 		int left = right - pill;
@@ -265,7 +291,7 @@ public final class Row {
 	}
 
 	private void renderBind(DrawContext context, bind value, int right, int y) {
-		String label = listening ? "..." : value.getKeyName();
+		String label = listening ? "Key · Esc clears" : value.getKeyName();
 		int badge = Math.max(34, TextRenderer.smallBoldWidth(label) + 16);
 		int left = right - badge;
 
@@ -293,6 +319,12 @@ public final class Row {
 		if (setting instanceof bool value) {
 			value.toggle();
 			Sounds.play(Sounds.TOGGLE);
+			return true;
+		}
+
+		if (setting instanceof button value) {
+			value.trigger();
+			Sounds.play(Sounds.CLICK);
 			return true;
 		}
 

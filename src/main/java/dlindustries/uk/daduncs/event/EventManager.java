@@ -23,12 +23,10 @@ package dlindustries.uk.daduncs.event;
 import dlindustries.uk.daduncs.System;
 import dlindustries.uk.daduncs.managers.InputContext;
 
-
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Objects;
-
 
 public final class EventManager {
 	private final HashMap<Class<? extends Listener>, ArrayList<PrioritizedListener<? extends Listener>>> listenerMap;
@@ -90,7 +88,6 @@ public final class EventManager {
 		}
 	}
 
-	
 	private static class PrioritizedListener<L extends Listener> {
 		private final L listener;
 		private final int priority;

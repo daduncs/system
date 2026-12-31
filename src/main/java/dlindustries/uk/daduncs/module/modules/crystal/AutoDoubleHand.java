@@ -21,271 +21,467 @@
 package dlindustries.uk.daduncs.module.modules.crystal;
 
 import dlindustries.uk.daduncs.System;
+import dlindustries.uk.daduncs.event.events.PacketReceiveListener;
 import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
+import dlindustries.uk.daduncs.managers.FriendManager;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.setting.bool;
-import dlindustries.uk.daduncs.module.setting.mode;
-import dlindustries.uk.daduncs.module.setting.number;
-import dlindustries.uk.daduncs.utils.*;
+import dlindustries.uk.daduncs.utils.DamageUtils;
+import dlindustries.uk.daduncs.utils.EncryptedString;
+import dlindustries.uk.daduncs.utils.InventoryUtils;
+import dlindustries.uk.daduncs.utils.Utils;
+import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.RespawnAnchorBlock;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.damage.DamageSource;
+import net.minecraft.entity.damage.DamageTypes;
 import net.minecraft.entity.decoration.EndCrystalEntity;
-import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.Items;
-import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.network.packet.s2c.play.EntityDamageS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
+import net.minecraft.network.packet.s2c.play.HealthUpdateS2CPacket;
+import net.minecraft.registry.tag.DamageTypeTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.RaycastContext;
+import net.minecraft.world.attribute.EnvironmentAttributes;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Stream;
 
-public final class 	AutoDoubleHand extends Module implements TickListener {
-	public enum AnchorMode {
-		ALWAYS("Always"),
-		CRITICAL("Critical");
+public final class AutoDoubleHand extends Module implements TickListener, PacketReceiveListener {
+	private static final long IFRAME_DURATION_MS = 500L;
+	private static final long ONE_TICK_MS = 50L;
+	private static final double CRYSTAL_REACH_SQ = 3.0 * 3.0;
+	private static final double ANCHOR_REACH_SQ = 4.5 * 4.5;
+	private static final int ANCHOR_SCAN_RADIUS = 7;
+	private static final double CRYSTAL_SCAN_RADIUS = 12.0;
+	private static final double MAX_ENEMY_TICK_STEP_SQ = 1.0 * 1.0;
 
-		private final String name;
-
-		AnchorMode(String name) {
-			this.name = name;
-		}
-
-		@Override
-		public String toString() {
-			return name;
-		}
-	}
-
+	private final bool includeAnchors = new bool(EncryptedString.of("Include Anchors"), true)
+			.setDescription(EncryptedString.of("Detect fatal charged respawn anchors when an enemy is in reach"));
+	private final bool persistent = new bool(EncryptedString.of("Persistent"), false)
+			.setDescription(EncryptedString.of("Keep switching back to totem while fatal danger remains"));
 	private final bool stopOnCrystal = new bool(EncryptedString.of("Stop On Crystal"), true)
-			.setDescription(EncryptedString.of("Stops while Auto Crystal is running"));
+			.setDescription(EncryptedString.of("Pauses while Auto Crystal is running"));
 	private final bool checkShield = new bool(EncryptedString.of("Check Shield"), true)
-			.setDescription(EncryptedString.of("Checks if you're blocking with a shield"));
+			.setDescription(EncryptedString.of("Pauses while blocking with a shield"));
+	private final bool ignoreFlying = new bool(EncryptedString.of("Ignore Flying"), true)
+			.setDescription(EncryptedString.of("Pauses while flying/gliding and for 0.5s after landing"));
 
-	private final bool onPop = new bool(EncryptedString.of("On Pop"), false)
-			.setDescription(EncryptedString.of("Switches to a totem if you pop"));
-	private final bool onHealth = new bool(EncryptedString.of("On Health"), false)
-			.setDescription(EncryptedString.of("Switches to totem if low on health"));
-	private final bool predict = new bool(EncryptedString.of("Predict Damage"), true);
-
-	private final number health = new number(EncryptedString.of("Health"), 1, 20, 2, 1)
-			.setDescription(EncryptedString.of("Health to trigger at"));
-	private final bool onGround = new bool(EncryptedString.of("On Ground"), true)
-			.setDescription(EncryptedString.of("Whether crystal damage is checked on ground or not"));
-	private final bool checkPlayers = new bool(EncryptedString.of("Check Players"), true)
-			.setDescription(EncryptedString.of("Checks for nearby players"));
-
-	private final number distance = new number(EncryptedString.of("Distance"), 1, 10, 5, 0.1)
-			.setDescription(EncryptedString.of("Player distance"));
-	private final bool predictCrystals = new bool(EncryptedString.of("Predict Crystals"), false);
-	private final bool checkAim = new bool(EncryptedString.of("Check Aim"), true)
-			.setDescription(EncryptedString.of("Checks if the opponent is aiming at obsidian"));
-	private final bool checkItems = new bool(EncryptedString.of("Check Items"), true)
-			.setDescription(EncryptedString.of("Checks if the opponent is holding crystals"));
-
-	private final number activatesAbove = new number(EncryptedString.of("Activates Above"), 0, 4, 0.2, 0.1)
-			.setDescription(EncryptedString.of("Height to trigger at"));
-
-	private final bool reduceStrictness = new bool(EncryptedString.of("Ignore Flying"), true)
-			.setDescription(EncryptedString.of("Pauses module while flying and for 0.5s after you stop flying"));
-	private final bool includeAnchor = new bool(EncryptedString.of("Include Anchor"), true)
-			.setDescription(EncryptedString.of("Detect fatal charged anchors"));
-	private final mode<AnchorMode> anchorMode = new mode<>(
-			EncryptedString.of("Anchor Mode"),
-			AnchorMode.CRITICAL,
-			AnchorMode.class
-	).setDescription(EncryptedString.of("When to double hand for anchors"));
-
-	private boolean belowHealth;
-	private boolean offhandHasNoTotem;
 	private boolean wasFlying;
 	private int postFlyingDelayTicks;
+	private boolean triggeredForCurrentDanger;
+
+	private long iFrameStartMs;
+	private float lastRawDamageTaken;
+	private DamageSource lastDamageSource;
+	private Vec3d lastDamageSourcePos;
+	private int lastDamageDirectId = -1;
+	private boolean pendingDamageEstimation;
+	private float preHitEffectiveHp;
+	private float lastTrackedEffectiveHp;
+	private long lastPopMs;
+	private int lastPlayerAge = -1;
 
 	public AutoDoubleHand() {
 		super(EncryptedString.of("Auto Double Hand"),
-				EncryptedString.of("Automatically switches to your totem when you're about to pop"),
+				EncryptedString.of("Switches to a hotbar totem as late as possible before a fatal explosion"),
 				-1,
 				Category.CRYSTAL);
-		addSettings(stopOnCrystal, checkShield, onPop, onHealth, predict, health, onGround, checkPlayers, distance,
-				predictCrystals, checkAim, checkItems, activatesAbove, reduceStrictness, includeAnchor, anchorMode);
-		belowHealth = false;
-		offhandHasNoTotem = false;
+		addSettings(includeAnchors, persistent, stopOnCrystal, checkShield, ignoreFlying);
 	}
 
 	@Override
 	public void onEnable() {
+		resetState();
 		eventManager.add(TickListener.class, this);
-		wasFlying = false;
-		postFlyingDelayTicks = 0;
+		eventManager.add(PacketReceiveListener.class, this);
 		super.onEnable();
 	}
 
 	@Override
 	public void onDisable() {
 		eventManager.remove(TickListener.class, this);
+		eventManager.remove(PacketReceiveListener.class, this);
+		resetState();
 		super.onDisable();
 	}
 
-	@SuppressWarnings("all")
+	@Override
+	public void onPlayerChanged() {
+		resetState();
+	}
+
+	private void resetState() {
+		wasFlying = false;
+		postFlyingDelayTicks = 0;
+		triggeredForCurrentDanger = false;
+		clearIFrameState();
+		lastTrackedEffectiveHp = 0f;
+		preHitEffectiveHp = 0f;
+		lastPopMs = 0L;
+		lastPlayerAge = -1;
+	}
+
+	private void clearIFrameState() {
+		iFrameStartMs = 0L;
+		lastRawDamageTaken = 0f;
+		lastDamageSource = null;
+		lastDamageSourcePos = null;
+		lastDamageDirectId = -1;
+		pendingDamageEstimation = false;
+	}
+
+	@Override
+	public void onPacketReceive(PacketReceiveEvent event) {
+		if (event.packet instanceof EntityDamageS2CPacket packet) {
+			final long packetMs = java.lang.System.currentTimeMillis();
+			mc.execute(() -> handleEntityDamage(packet, packetMs));
+		} else if (event.packet instanceof EntityStatusS2CPacket packet && packet.getStatus() == 35) {
+			final long packetMs = java.lang.System.currentTimeMillis();
+			mc.execute(() -> handleTotemPop(packet, packetMs));
+		} else if (event.packet instanceof HealthUpdateS2CPacket) {
+			mc.execute(this::finishPendingDamageEstimation);
+		}
+	}
+
+	private void handleEntityDamage(EntityDamageS2CPacket packet, long packetMs) {
+		if (mc.player == null || mc.world == null) return;
+		if (packet.entityId() != mc.player.getId()) return;
+
+		float currentHp = effectiveHp();
+		preHitEffectiveHp = Math.max(lastTrackedEffectiveHp, currentHp);
+		iFrameStartMs = packetMs;
+		lastDamageSource = packet.createDamageSource(mc.world);
+		lastDamageSourcePos = packet.sourcePosition().orElse(null);
+		lastDamageDirectId = packet.sourceDirectId();
+		lastRawDamageTaken = 0f;
+		pendingDamageEstimation = true;
+	}
+
+	private void handleTotemPop(EntityStatusS2CPacket packet, long packetMs) {
+		if (mc.player == null || mc.world == null) return;
+		if (packet.getEntity(mc.world) != mc.player) return;
+
+		triggeredForCurrentDanger = false;
+		lastPopMs = packetMs;
+
+		boolean pairedWithFreshDamageTick = iFrameStartMs > 0L && (packetMs - iFrameStartMs) <= 60L;
+		if (pairedWithFreshDamageTick && lastDamageSource != null) {
+			float minRaw = DamageUtils.estimateRawFromPostDamage(preHitEffectiveHp, mc.player, lastDamageSource);
+			float estimatedRaw = minRaw;
+
+			if (lastDamageSource.isIn(DamageTypeTags.IS_EXPLOSION) && lastDamageSourcePos != null) {
+				if (lastDamageSource.isOf(DamageTypes.BAD_RESPAWN_POINT)) {
+					float anchorRaw = DamageUtils.rawAnchorDamage(mc.player, mc.player.getEntityPos(),
+							mc.player.getBoundingBox(), lastDamageSourcePos);
+					estimatedRaw = Math.max(minRaw, anchorRaw);
+				} else {
+					Entity direct = lastDamageDirectId >= 0 ? mc.world.getEntityById(lastDamageDirectId) : null;
+					if (direct == null || direct instanceof EndCrystalEntity) {
+						float crystalRaw = DamageUtils.rawCrystalDamage(mc.player, mc.player.getEntityPos(),
+								mc.player.getBoundingBox(), lastDamageSourcePos);
+						estimatedRaw = Math.max(minRaw, crystalRaw);
+					}
+				}
+			}
+
+			lastRawDamageTaken = estimatedRaw;
+			pendingDamageEstimation = false;
+		} else if (iFrameStartMs > 0L && (packetMs - iFrameStartMs) < IFRAME_DURATION_MS) {
+
+			DamageSource explosionSource = mc.world.getDamageSources().explosion(null);
+			float hpBeforePop = Math.max(lastTrackedEffectiveHp, 1f);
+			float minDeltaRaw = DamageUtils.estimateRawFromPostDamage(hpBeforePop, mc.player, explosionSource);
+			lastRawDamageTaken += minDeltaRaw;
+			pendingDamageEstimation = false;
+		}
+
+		lastTrackedEffectiveHp = Math.max(effectiveHp(), 9.0f);
+	}
+
+	private void finishPendingDamageEstimation() {
+		if (!pendingDamageEstimation || mc.player == null || lastDamageSource == null) return;
+
+		float currentHp = effectiveHp();
+		float drop = preHitEffectiveHp - currentHp;
+		if (drop > 0.01f) {
+			lastRawDamageTaken = DamageUtils.estimateRawFromPostDamage(drop, mc.player, lastDamageSource);
+			pendingDamageEstimation = false;
+			lastTrackedEffectiveHp = currentHp;
+		}
+	}
+
 	@Override
 	public void onTick() {
-		if (mc.player == null)
+		if (mc.player == null || mc.world == null) {
+			resetState();
 			return;
+		}
 
-		if (AntibanbyDaduncs.isSlotPending() || AntibanbyDaduncs.isActionSent())
+		if (lastPlayerAge != -1 && mc.player.age < lastPlayerAge) {
+			resetState();
+		}
+		lastPlayerAge = mc.player.age;
+
+		finishPendingDamageEstimation();
+		float currentHp = effectiveHp();
+		lastTrackedEffectiveHp = currentHp;
+
+		if (mc.player.isCreative() || mc.player.isSpectator() || !mc.player.isAlive() || mc.player.isDead()) {
+			triggeredForCurrentDanger = false;
 			return;
+		}
 
-		if(System.INSTANCE.getModuleManager().getModule(AutoCrystal.class).crystalling && stopOnCrystal.getValue())
+		if (mc.interactionManager == null || mc.currentScreen != null || mc.getOverlay() != null || !mc.isWindowFocused()) {
 			return;
+		}
 
-		if (reduceStrictness.getValue()) {
+		if (UtilitySwapper.isSwapping) {
+			return;
+		}
+
+		if (ignoreFlying.getValue()) {
 			boolean isFlying = mc.player.getAbilities().flying || mc.player.isGliding();
 			if (isFlying) {
 				wasFlying = true;
 				postFlyingDelayTicks = 10;
+				triggeredForCurrentDanger = false;
 				return;
 			}
 			if (wasFlying) {
 				if (postFlyingDelayTicks > 0) {
 					postFlyingDelayTicks--;
+					triggeredForCurrentDanger = false;
 					return;
 				}
 				wasFlying = false;
 			}
 		}
 
-		double squaredDistance = distance.getValue() * distance.getValue();
-		PlayerInventory inventory = mc.player.getInventory();
-
-		if (checkShield.getValue() && mc.player.isBlocking())
+		if (checkShield.getValue() && mc.player.isBlocking()) {
 			return;
-
-		if (mc.player.getOffHandStack().getItem() != Items.TOTEM_OF_UNDYING && onPop.getValue() && !offhandHasNoTotem) {
-			offhandHasNoTotem = true;
-			InventoryUtils.selectItemFromHotbar(Items.TOTEM_OF_UNDYING);
 		}
 
-		if (mc.player.getOffHandStack().getItem() == Items.TOTEM_OF_UNDYING)
-			offhandHasNoTotem = false;
-
-		if (mc.player.getHealth() <= health.getValue() && onHealth.getValue() && !belowHealth) {
-			belowHealth = true;
-			InventoryUtils.selectItemFromHotbar(Items.TOTEM_OF_UNDYING);
+		if (stopOnCrystal.getValue() && System.INSTANCE != null && System.INSTANCE.getModuleManager() != null) {
+			AutoCrystal autoCrystal = System.INSTANCE.getModuleManager().getModule(AutoCrystal.class);
+			if (autoCrystal != null && autoCrystal.crystalling) {
+				return;
+			}
 		}
 
-		if (mc.player.getHealth() > health.getValue())
-			belowHealth = false;
+		long now = java.lang.System.currentTimeMillis();
+		float evalHp = (lastPopMs > 0L && (now - lastPopMs) <= 100L) ? Math.min(currentHp, 9.0f) : currentHp;
+		long remainingIFrameMs = computeRemainingIFrameMs(now);
+		long pingMs = Math.max(0L, Utils.getPing(mc.player));
 
-		if(!predict.getValue())
+		boolean iFrameExpiringOrInactive = isIFrameExpiringOrInactive(remainingIFrameMs, pingMs);
+
+		boolean actionableFatal = hasActionableFatalThreat(evalHp, iFrameExpiringOrInactive);
+		if (!actionableFatal) {
+			triggeredForCurrentDanger = false;
 			return;
+		}
 
-		if (includeAnchor.getValue()) {
-			List<BlockPos> chargedAnchors = BlockUtils.getAllInBoxStream(
-							mc.player.getBlockPos().add(-6, -6, -6),
-							mc.player.getBlockPos().add(6, 6, 6))
-					.filter(pos -> {
-						var state = mc.world.getBlockState(pos);
-						return state.getBlock() == Blocks.RESPAWN_ANCHOR && state.get(RespawnAnchorBlock.CHARGES) > 0;
-					})
-					.toList();
+		if (mc.player.getMainHandStack().isOf(Items.TOTEM_OF_UNDYING)) {
+			triggeredForCurrentDanger = true;
+			return;
+		}
 
-			for (BlockPos anchorPos : chargedAnchors) {
-				Vec3d anchorVec = Vec3d.ofCenter(anchorPos);
-				float damage = DamageUtils.anchorDamage(mc.player, anchorVec);
-				if (damage >= mc.player.getHealth() + mc.player.getAbsorptionAmount()) {
-					switch (anchorMode.getMode()) {
-						case ALWAYS:
-							InventoryUtils.selectItemFromHotbar(Items.TOTEM_OF_UNDYING);
-							return;
-						case CRITICAL:
-							if (mc.player.getOffHandStack().getItem() != Items.TOTEM_OF_UNDYING) {
-								InventoryUtils.selectItemFromHotbar(Items.TOTEM_OF_UNDYING);
-								return;
-							}
-							break;
+		if (triggeredForCurrentDanger && !persistent.getValue()) {
+			return;
+		}
+
+		if (AntibanbyDaduncs.isSlotPending() || AntibanbyDaduncs.isSlotSent()
+				|| AntibanbyDaduncs.isActionSent() || !AntibanbyDaduncs.canSwapSlotNow()) {
+			return;
+		}
+
+		if (InventoryUtils.selectItemFromHotbar(Items.TOTEM_OF_UNDYING)
+				&& !AntibanbyDaduncs.isSlotPending()
+				&& mc.player.getMainHandStack().isOf(Items.TOTEM_OF_UNDYING)) {
+			triggeredForCurrentDanger = true;
+		}
+	}
+
+	public static boolean isIFrameExpiringOrInactive(long remainingIFrameMs, long pingMs) {
+		return remainingIFrameMs <= Math.max(0L, pingMs) + ONE_TICK_MS;
+	}
+
+	public static boolean isReachable(Vec3d eyeNow, Vec3d eyeNext, Box targetBox, double reachBlocks) {
+		double reachSq = reachBlocks * reachBlocks;
+		return targetBox.squaredMagnitude(eyeNow) <= reachSq
+				|| targetBox.squaredMagnitude(eyeNext) <= reachSq;
+	}
+
+	private long computeRemainingIFrameMs(long now) {
+		if (iFrameStartMs == 0L) {
+			if (mc.player.timeUntilRegen > 10) {
+				return (mc.player.timeUntilRegen - 10L) * ONE_TICK_MS;
+			}
+			return 0L;
+		}
+
+		long elapsed = now - iFrameStartMs;
+		if (elapsed < 0L || elapsed >= IFRAME_DURATION_MS) {
+			clearIFrameState();
+			return 0L;
+		}
+
+		if (elapsed > 100L && mc.player.hurtTime == 0 && mc.player.timeUntilRegen <= 10) {
+			clearIFrameState();
+			return 0L;
+		}
+
+		return IFRAME_DURATION_MS - elapsed;
+	}
+
+	private boolean hasActionableFatalThreat(float currentHp, boolean iFrameExpiringOrInactive) {
+		List<EnemyReachState> enemies = collectEnemies();
+		if (enemies.isEmpty()) {
+			return false;
+		}
+
+		Vec3d posNow = mc.player.getEntityPos();
+		Box boxNow = mc.player.getBoundingBox();
+		Vec3d vel = mc.player.getVelocity();
+		double vy = (mc.player.isOnGround() && vel.y < 0.0) ? 0.0 : vel.y;
+		Vec3d step = new Vec3d(vel.x, vy, vel.z);
+		boolean checkNextTickPos = step.lengthSquared() > 1e-6;
+		Vec3d posNext = checkNextTickPos ? posNow.add(step) : posNow;
+		Box boxNext = checkNextTickPos ? boxNow.offset(step) : boxNow;
+
+		Box crystalSearchBox = new Box(
+				posNow.x - CRYSTAL_SCAN_RADIUS, posNow.y - CRYSTAL_SCAN_RADIUS, posNow.z - CRYSTAL_SCAN_RADIUS,
+				posNow.x + CRYSTAL_SCAN_RADIUS, posNow.y + CRYSTAL_SCAN_RADIUS, posNow.z + CRYSTAL_SCAN_RADIUS
+		);
+		List<EndCrystalEntity> crystals = mc.world.getEntitiesByClass(EndCrystalEntity.class, crystalSearchBox, Entity::isAlive);
+		if (!crystals.isEmpty()) {
+			DamageSource crystalSource = mc.world.getDamageSources().explosion(null);
+			for (EndCrystalEntity crystal : crystals) {
+				if (!canAnyEnemyReach(enemies, crystal.getBoundingBox(), CRYSTAL_REACH_SQ)) {
+					continue;
+				}
+
+				Vec3d crystalPos = crystal.getEntityPos();
+				float raw = DamageUtils.rawCrystalDamage(mc.player, posNow, boxNow, crystalPos);
+				if (checkNextTickPos) {
+					raw = Math.max(raw, DamageUtils.rawCrystalDamage(mc.player, posNext, boxNext, crystalPos));
+				}
+
+				if (isFatalRaw(raw, currentHp, crystalSource, iFrameExpiringOrInactive)) {
+					return true;
+				}
+			}
+		}
+
+		if (includeAnchors.getValue() && anchorsExplodeHere() && hasEnemyNearPlayer(enemies, posNow, ANCHOR_SCAN_RADIUS + 5.5)) {
+			BlockPos center = mc.player.getBlockPos();
+			BlockPos.Mutable mutable = new BlockPos.Mutable();
+
+			for (int dx = -ANCHOR_SCAN_RADIUS; dx <= ANCHOR_SCAN_RADIUS; dx++) {
+				for (int dy = -ANCHOR_SCAN_RADIUS; dy <= ANCHOR_SCAN_RADIUS; dy++) {
+					for (int dz = -ANCHOR_SCAN_RADIUS; dz <= ANCHOR_SCAN_RADIUS; dz++) {
+						mutable.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
+						BlockState state = mc.world.getBlockState(mutable);
+						if (!state.isOf(Blocks.RESPAWN_ANCHOR) || state.get(RespawnAnchorBlock.CHARGES) <= 0) {
+							continue;
+						}
+
+						Box anchorBox = new Box(mutable);
+						if (!canAnyEnemyReach(enemies, anchorBox, ANCHOR_REACH_SQ)) {
+							continue;
+						}
+
+						Vec3d anchorCenter = Vec3d.ofCenter(mutable);
+						DamageSource anchorSource = mc.world.getDamageSources().badRespawnPoint(anchorCenter);
+						float raw = DamageUtils.rawAnchorDamage(mc.player, posNow, boxNow, anchorCenter);
+						if (checkNextTickPos) {
+							raw = Math.max(raw, DamageUtils.rawAnchorDamage(mc.player, posNext, boxNext, anchorCenter));
+						}
+
+						if (isFatalRaw(raw, currentHp, anchorSource, iFrameExpiringOrInactive)) {
+							return true;
+						}
 					}
 				}
 			}
 		}
 
-		if (mc.player.getHealth() > 19)
-			return;
+		return false;
+	}
 
-		if (!onGround.getValue() && mc.player.isOnGround())
-			return;
+	private boolean isFatalRaw(float rawDamage, float currentHp, DamageSource source, boolean iFrameExpiringOrInactive) {
+		if (rawDamage <= 0f) return false;
 
-		if (checkPlayers.getValue() && mc.world.getPlayers().parallelStream().filter(e -> e != mc.player).noneMatch(p -> mc.player.squaredDistanceTo(p) <= squaredDistance))
-			return;
-
-		double above = activatesAbove.getValue();
-		for (int floor = (int) Math.floor(above), i = 1; i <= floor; i++) {
-			if (!mc.world.getBlockState(mc.player.getBlockPos().add(0, -i, 0)).isAir())
-				return;
+		if (iFrameExpiringOrInactive) {
+			float fullDamage = DamageUtils.applyArmorAndEffects(rawDamage, mc.player, source);
+			return fullDamage >= currentHp;
 		}
 
-		Vec3d playerPos = mc.player.getEntityPos();
-		BlockPos playerBlockPos = new BlockPos((int) playerPos.x, (int) playerPos.y - (int) above, (int) playerPos.z);
-		if (!mc.world.getBlockState(new BlockPos(playerBlockPos)).isAir())
-			return;
+		float deltaDamage = DamageUtils.applyDeltaDamage(rawDamage, lastRawDamageTaken, mc.player, source);
+		return deltaDamage >= currentHp;
+	}
 
-		List<EndCrystalEntity> crystals = nearbyCrystals();
-		ArrayList<Vec3d> pos = new ArrayList<>();
-		crystals.forEach(e -> pos.add(e.getEntityPos()));
+	private boolean anchorsExplodeHere() {
+		Boolean works = mc.world.getEnvironmentAttributes()
+				.getAttributeValue(EnvironmentAttributes.RESPAWN_ANCHOR_WORKS_GAMEPLAY, mc.player.getBlockPos());
+		return works == null || !works;
+	}
 
-		if (predictCrystals.getValue()) {
-			Stream<BlockPos> s = BlockUtils.getAllInBoxStream(mc.player.getBlockPos().add(-6, -8, -6), mc.player.getBlockPos().add(6, 2, 6))
-					.filter(e -> mc.world.getBlockState(e).getBlock() == Blocks.OBSIDIAN || mc.world.getBlockState(e).getBlock() == Blocks.BEDROCK)
-					.filter(CrystalUtils::canPlaceCrystalClient);
+	private List<EnemyReachState> collectEnemies() {
+		FriendManager friendManager = System.INSTANCE != null ? System.INSTANCE.getFriendManager() : null;
+		List<EnemyReachState> result = new ArrayList<>();
 
-			if (checkAim.getValue()) {
-				if (checkItems.getValue())
-					s = s.filter(this::isAimingWithCrystal);
-				else s = s.filter(this::isAimingAt);
+		for (PlayerEntity player : mc.world.getPlayers()) {
+			if (player == mc.player || !player.isAlive() || player.isSpectator()) continue;
+			if (friendManager != null && friendManager.isFriend(player)) continue;
+
+			Vec3d eyeNow = player.getEyePos();
+			Vec3d delta = new Vec3d(
+					player.getX() - player.lastX,
+					player.getY() - player.lastY,
+					player.getZ() - player.lastZ
+			);
+			Vec3d eyeNext = (delta.lengthSquared() > 1e-6 && delta.lengthSquared() <= MAX_ENEMY_TICK_STEP_SQ)
+					? eyeNow.add(delta)
+					: eyeNow;
+
+			result.add(new EnemyReachState(eyeNow, eyeNext));
+		}
+
+		return result;
+	}
+
+	private boolean hasEnemyNearPlayer(List<EnemyReachState> enemies, Vec3d playerPos, double maxDist) {
+		double maxDistSq = maxDist * maxDist;
+		for (EnemyReachState enemy : enemies) {
+			if (enemy.eyeNow.squaredDistanceTo(playerPos) <= maxDistSq
+					|| enemy.eyeNext.squaredDistanceTo(playerPos) <= maxDistSq) {
+				return true;
 			}
-			s.forEachOrdered(e -> pos.add(Vec3d.ofBottomCenter(e).add(0, 1, 0)));
 		}
+		return false;
+	}
 
-		for (Vec3d crys : pos) {
-			if (Math.abs(mc.player.getY() - crys.y) > 4.0) continue;
-
-			double damage = DamageUtils.crystalDamage(mc.player, crys);
-
-			if (damage >= mc.player.getHealth() + mc.player.getAbsorptionAmount()) {
-				InventoryUtils.selectItemFromHotbar(Items.TOTEM_OF_UNDYING);
-				break;
+	private boolean canAnyEnemyReach(List<EnemyReachState> enemies, Box targetBox, double reachSq) {
+		for (EnemyReachState enemy : enemies) {
+			if (targetBox.squaredMagnitude(enemy.eyeNow) <= reachSq
+					|| targetBox.squaredMagnitude(enemy.eyeNext) <= reachSq) {
+				return true;
 			}
 		}
+		return false;
 	}
 
-	private List<EndCrystalEntity> nearbyCrystals() {
-		Vec3d pos = mc.player.getEntityPos();
-		return mc.world.getEntitiesByClass(EndCrystalEntity.class, new Box(pos.add(-6.0, -6.0, -6.0), pos.add(6.0, 6.0, 6.0)), e -> true);
+	private float effectiveHp() {
+		return mc.player.getHealth() + mc.player.getAbsorptionAmount();
 	}
 
-	private boolean isAimingAt(final BlockPos block) {
-		final Vec3d[] eyesPos = new Vec3d[1];
-		final BlockHitResult[] hitResult = new BlockHitResult[1];
-
-		return mc.world.getPlayers().parallelStream().filter(e -> e != mc.player).anyMatch(e -> {
-			eyesPos[0] = RotationUtils.getEyesPos(e);
-			hitResult[0] = mc.world.raycast(new RaycastContext(eyesPos[0], eyesPos[0].add(RotationUtils.getPlayerLookVec(e).multiply(4.5)), RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, e));
-			return hitResult[0] != null && hitResult[0].getBlockPos().equals(block);
-		});
-	}
-
-	private boolean isAimingWithCrystal(final BlockPos block) {
-		final Vec3d[] eyesPos = new Vec3d[1];
-		final BlockHitResult[] hitResult = new BlockHitResult[1];
-
-		return mc.world.getPlayers().parallelStream().filter(e -> e != mc.player).filter(e -> e.isHolding(Items.END_CRYSTAL)).anyMatch(e -> {
-			eyesPos[0] = RotationUtils.getEyesPos(e);
-			hitResult[0] = mc.world.raycast(new RaycastContext(eyesPos[0], eyesPos[0].add(RotationUtils.getPlayerLookVec(e).multiply(4.5)), RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, e));
-
-			return hitResult[0] != null && hitResult[0].getBlockPos().equals(block);
-		});
-	}
+	private record EnemyReachState(Vec3d eyeNow, Vec3d eyeNext) {}
 }

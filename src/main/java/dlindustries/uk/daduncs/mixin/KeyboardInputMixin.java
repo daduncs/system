@@ -20,6 +20,10 @@
 
 package dlindustries.uk.daduncs.mixin;
 
+import dlindustries.uk.daduncs.System;
+import dlindustries.uk.daduncs.managers.LowPriorityCoordinator;
+import dlindustries.uk.daduncs.module.modules.misc.AutoBridge;
+import dlindustries.uk.daduncs.module.modules.sword.Sprint;
 import dlindustries.uk.daduncs.utils.rotation.SilentRot;
 import net.minecraft.client.input.Input;
 import net.minecraft.client.input.KeyboardInput;
@@ -35,7 +39,29 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class KeyboardInputMixin extends Input {
 	@Inject(method = "tick", at = @At("TAIL"))
 	private void onTickTail(CallbackInfo ci) {
-		if (!SilentRot.moving()) {
+		if (LowPriorityCoordinator.isSuppressingMovementForChat()) {
+			this.playerInput = new PlayerInput(false, false, false, false, false, false, false);
+			this.movementVector = Vec2f.ZERO;
+			return;
+		}
+
+		boolean assistedSprint = false;
+		var modules = System.INSTANCE == null ? null : System.INSTANCE.getModuleManager();
+		if (modules != null && this.playerInput != null) {
+			PlayerInput input = this.playerInput;
+			AutoBridge autoBridge = modules.getModule(AutoBridge.class);
+			Sprint sprintModule = modules.getModule(Sprint.class);
+			boolean bridgeSneak = autoBridge != null && autoBridge.wantsSneak();
+			boolean sneak = input.sneak() || bridgeSneak;
+			assistedSprint = !sneak && sprintModule != null && sprintModule.wantsSprint();
+			boolean sprint = bridgeSneak ? false : (input.sprint() || assistedSprint);
+			if (sneak != input.sneak() || sprint != input.sprint()) {
+				this.playerInput = new PlayerInput(input.forward(), input.backward(), input.left(), input.right(),
+						input.jump(), sneak, sprint);
+			}
+		}
+
+		if (!SilentRot.moving() || !SilentRot.shouldCorrectMovement() || this.movementVector == null) {
 			return;
 		}
 
@@ -56,8 +82,9 @@ public abstract class KeyboardInputMixin extends Input {
 		float d = (SilentRot.real() - SilentRot.yaw()) * 0.017453292F;
 		float cos = MathHelper.cos(d);
 		float sin = MathHelper.sin(d);
-		float nside = Math.round(sx * cos - sz * sin) * pow;
-		float nfwd = Math.round(sz * cos + sx * sin) * pow;
+
+		int nside = Math.round(sx * cos - sz * sin);
+		int nfwd = Math.round(sz * cos + sx * sin);
 
 		Vec2f mv = new Vec2f(nside, nfwd);
 		if (mv.lengthSquared() <= 1.0E-8f) {
@@ -69,6 +96,7 @@ public abstract class KeyboardInputMixin extends Input {
 
 		float eps = 0.001f;
 		PlayerInput pi = this.playerInput != null ? this.playerInput : PlayerInput.DEFAULT;
-		this.playerInput = new PlayerInput(mv.y > eps, mv.y < -eps, mv.x > eps, mv.x < -eps, pi.jump(), pi.sneak(), pi.sprint());
+		boolean finalSprint = assistedSprint ? (mv.y > eps && !pi.sneak()) : pi.sprint();
+		this.playerInput = new PlayerInput(mv.y > eps, mv.y < -eps, mv.x > eps, mv.x < -eps, pi.jump(), pi.sneak(), finalSprint);
 	}
 }

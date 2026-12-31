@@ -39,8 +39,14 @@ public final class SettingsPanel {
 	private static final float MIN_WIDTH = 96;
 	private static final float DRAG = 2;
 
+	private record Entry(Setting<?> setting, Part<?> part) {
+		boolean visible() {
+			return setting.isVisible();
+		}
+	}
+
 	private final MuonGui gui;
-	private final List<Part<?>> parts = new ArrayList<>();
+	private final List<Entry> entries = new ArrayList<>();
 	private final Spring progress = new Spring(260, 0.58f);
 	private final Wire wire;
 	private boolean open;
@@ -57,20 +63,23 @@ public final class SettingsPanel {
 	private double pressY;
 	private float grabX;
 	private float grabY;
-	private Part<?> pressedPart;
+	private Entry pressedEntry;
 
 	public SettingsPanel(MuonGui gui, Module module, long seed) {
 		this.gui = gui;
 		for (Setting<?> setting : module.getSettings()) {
 			Part<?> part = Part.of(gui, setting);
 			if (part != null)
-				parts.add(part);
+				entries.add(new Entry(setting, part));
 		}
 		this.wire = new Wire(seed);
 	}
 
 	public boolean empty() {
-		return parts.isEmpty();
+		for (Entry entry : entries)
+			if (entry.visible())
+				return false;
+		return true;
 	}
 
 	public void open(boolean open, int side) {
@@ -88,7 +97,7 @@ public final class SettingsPanel {
 	}
 
 	public void render(DrawContext context, Rect module, float delta, int accent, boolean allowed, float parentAlpha) {
-		boolean target = open && allowed;
+		boolean target = open && allowed && !empty();
 		if (target != shown) {
 			shown = target;
 			Skin.open(progress, target);
@@ -106,10 +115,16 @@ public final class SettingsPanel {
 		boolean pushed = Skin.push(context, rect, animated);
 		Skin.surface(context, rect, RADIUS, alpha, 0);
 
-		for (int i = 0; i < parts.size(); i++) {
-			Part<?> part = parts.get(i);
-			part.place(new Rect(rect.x() + PADDING, rect.y() + VERTICAL + i * Part.HEIGHT, rect.width() - PADDING * 2, Part.HEIGHT));
+		int row = 0;
+		for (Entry entry : entries) {
+			if (!entry.visible()) {
+				entry.part().release();
+				continue;
+			}
+			Part<?> part = entry.part();
+			part.place(new Rect(rect.x() + PADDING, rect.y() + VERTICAL + row * Part.HEIGHT, rect.width() - PADDING * 2, Part.HEIGHT));
 			part.render(context, delta, alpha, accent);
+			row++;
 		}
 
 		if (pushed)
@@ -118,13 +133,14 @@ public final class SettingsPanel {
 
 	public boolean contains(double mouseX, double mouseY) {
 		if (!shown || progress.get() <= 0.8f || rect == null) return false;
-		return rect.contains(mouseX, mouseY) || partAt(mouseX, mouseY) != null;
+		return rect.contains(mouseX, mouseY) || entryAt(mouseX, mouseY) != null;
 	}
 
 	public boolean click(double mouseX, double mouseY, int button) {
 		if (!contains(mouseX, mouseY)) return false;
 
-		Part<?> part = partAt(mouseX, mouseY);
+		Entry entry = entryAt(mouseX, mouseY);
+		Part<?> part = entry == null ? null : entry.part();
 
 		if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && (part == null || !part.grabs(mouseX, mouseY))) {
 			pressed = true;
@@ -133,7 +149,7 @@ public final class SettingsPanel {
 			pressY = mouseY;
 			grabX = (float) mouseX - rect.x();
 			grabY = (float) mouseY - rect.y();
-			pressedPart = part;
+			pressedEntry = entry;
 			return true;
 		}
 
@@ -144,8 +160,9 @@ public final class SettingsPanel {
 	}
 
 	public void drag(double mouseX, double mouseY) {
-		for (Part<?> part : parts)
-			part.drag(mouseX, mouseY);
+		for (Entry entry : entries)
+			if (entry.visible())
+				entry.part().drag(mouseX, mouseY);
 
 		if (!pressed) return;
 
@@ -162,33 +179,37 @@ public final class SettingsPanel {
 	}
 
 	public void release(double mouseX, double mouseY, int button) {
-		for (Part<?> part : parts)
-			part.release();
+		for (Entry entry : entries)
+			entry.part().release();
 
 		if (button != GLFW.GLFW_MOUSE_BUTTON_LEFT || !pressed) return;
 
-		if (!dragging && pressedPart != null)
-			pressedPart.click(mouseX, mouseY, button);
+		if (!dragging && pressedEntry != null && pressedEntry.visible())
+			pressedEntry.part().click(mouseX, mouseY, button);
 
 		pressed = false;
 		dragging = false;
-		pressedPart = null;
+		pressedEntry = null;
 	}
 
-	private Part<?> partAt(double mouseX, double mouseY) {
-		for (Part<?> part : parts)
-			if (part.contains(mouseX, mouseY))
-				return part;
+	private Entry entryAt(double mouseX, double mouseY) {
+		for (Entry entry : entries)
+			if (entry.visible() && entry.part().contains(mouseX, mouseY))
+				return entry;
 
 		return null;
 	}
 
 	private Rect layout(Rect module) {
 		float width = MIN_WIDTH;
-		for (Part<?> part : parts)
-			width = Math.max(width, part.wide() + PADDING * 2);
+		int visibleCount = 0;
+		for (Entry entry : entries) {
+			if (!entry.visible()) continue;
+			width = Math.max(width, entry.part().wide() + PADDING * 2);
+			visibleCount++;
+		}
 
-		float height = parts.size() * Part.HEIGHT + VERTICAL * 2;
+		float height = visibleCount * Part.HEIGHT + VERTICAL * 2;
 		float x = side > 0 ? module.x() + INSET : module.right() - INSET - width;
 		float y = module.bottom() + GAP + offsetY;
 

@@ -22,6 +22,7 @@ package dlindustries.uk.daduncs.gui;
 
 import dlindustries.uk.daduncs.System;
 import dlindustries.uk.daduncs.module.Module;
+import dlindustries.uk.daduncs.module.modules.render.Watermark;
 import dlindustries.uk.daduncs.render.Render2D;
 import dlindustries.uk.daduncs.utils.Sounds;
 import dlindustries.uk.daduncs.utils.TextRenderer;
@@ -44,7 +45,9 @@ public final class HudEditor {
 	private static final int ROW = 20;
 
 	private static final List<Module> registered = new ArrayList<>();
-	private static final Map<Module, int[]> spots = new HashMap<>();
+	private record Spot(int x, int y, int anchorWidth) {}
+
+	private static final Map<Module, Spot> spots = new HashMap<>();
 	private static final Map<Module, int[]> boxes = new HashMap<>();
 	private static final Map<Module, Anim> knobs = new HashMap<>();
 
@@ -59,6 +62,7 @@ public final class HudEditor {
 	private static boolean open;
 	private static int panelX;
 	private static int panelY;
+	private static float panelScale = 1f;
 	private static int lastX;
 
 	public static int mouseX() {
@@ -70,11 +74,11 @@ public final class HudEditor {
 	}
 
 	public static int x(Module module, int fallback) {
-		return spots.computeIfAbsent(module, m -> new int[]{fallback, fallback})[0];
+		return spots.computeIfAbsent(module, m -> new Spot(fallback, fallback, 0)).x();
 	}
 
 	public static int y(Module module, int fallback) {
-		return spots.computeIfAbsent(module, m -> new int[]{fallback, fallback})[1];
+		return spots.computeIfAbsent(module, m -> new Spot(fallback, fallback, 0)).y();
 	}
 
 	public static boolean placed(Module module) {
@@ -82,7 +86,62 @@ public final class HudEditor {
 	}
 
 	public static void place(Module module, int x, int y) {
-		spots.put(module, new int[]{x, y});
+		place(module, x, y, 0);
+	}
+
+	public static void place(Module module, int x, int y, int anchorWidth) {
+		spots.put(module, new Spot(x, y, anchorWidth));
+	}
+
+	public static int anchorWidth(Module module) {
+		Spot spot = spots.get(module);
+		return spot == null ? 0 : spot.anchorWidth();
+	}
+
+	public static int layoutX(Module module, int screen, int width, boolean compact, boolean hasLabels) {
+		Spot spot = spots.get(module);
+		int x = spot.x();
+		if (compact && hasLabels) {
+			if (spot.anchorWidth() == 0) {
+				place(module, x, spot.y(), width);
+			} else if (x + spot.anchorWidth() / 2 > screen / 2) {
+				x += spot.anchorWidth() - width;
+			}
+		}
+		return Math.max(0, Math.min(x, screen - width));
+	}
+
+	public static int belowWatermark(int x, int y, int width) {
+		for (var entry : boxes.entrySet()) {
+			if (!(entry.getKey() instanceof Watermark watermark) || !watermark.isEnabled()) continue;
+			int[] box = entry.getValue();
+			if (box[1] <= y && x < box[0] + box[2] + 4 && x + width + 4 > box[0])
+				return Math.max(y, box[1] + box[3] + 4);
+		}
+		return y;
+	}
+
+	static record NoticeSpot(int x, int y) {}
+
+	static NoticeSpot noticeSpot(int x, int y, int width, int height, int screenWidth) {
+		for (var entry : boxes.entrySet()) {
+			if (!(entry.getKey() instanceof Watermark watermark) || !watermark.isEnabled()) continue;
+			int[] box = entry.getValue();
+			int right = box[0] + box[2] + 4;
+			int bottom = box[1] + box[3] + 4;
+			if (x >= right || x + width + 4 <= box[0] || y >= bottom || y + height + 4 <= box[1]) continue;
+			if (right + width + 4 <= screenWidth) return new NoticeSpot(right, y);
+			if (box[0] >= width + 8) return new NoticeSpot(box[0] - width - 4, y);
+
+			return new NoticeSpot(4, bottom);
+		}
+		return new NoticeSpot(x, y);
+	}
+
+	public static void resetSpots() {
+		spots.clear();
+		boxes.clear();
+		dragging = null;
 	}
 
 	public static void bounds(Module module, int x, int y, int width, int height) {
@@ -145,9 +204,11 @@ public final class HudEditor {
 				System.INSTANCE.getProfileManager().saveProfile();
 				dragging = null;
 			} else {
-				int[] spot = spots.get(dragging);
-				spot[0] = mouseX - grabX;
-				spot[1] = mouseY - grabY;
+				int[] box = boxes.get(dragging);
+				int x = mouseX - grabX;
+				int y = mouseY - grabY;
+				if (box != null && (x != box[0] || y != spots.get(dragging).y()))
+					place(dragging, x, y);
 			}
 		}
 
@@ -159,6 +220,7 @@ public final class HudEditor {
 
 		if (hovered != null) {
 			int[] box = boxes.get(hovered);
+			if (dragging != null) drawGuides(context, box);
 			int label = TextRenderer.smallWidth(hovered.getName()) + 5;
 
 			Render2D.drawRoundOutline(context, box[0] - 3, box[1] - 3, box[2] + 6, box[3] + 6, 2, 1, Theme.accent);
@@ -173,10 +235,68 @@ public final class HudEditor {
 			renderPanel(context, mouseX, mouseY, delta);
 	}
 
+	private static void drawGuides(DrawContext context, int[] box) {
+
+		for (int axis = 0; axis < 2; axis++) {
+			int cross = 1 - axis;
+			int[] nearest = null;
+			int gap = Integer.MAX_VALUE;
+			for (var entry : boxes.entrySet()) {
+				if (entry.getKey() == dragging) continue;
+				int[] other = entry.getValue();
+				boolean start = Math.abs(box[axis] - other[axis]) <= 1;
+				boolean end = Math.abs(box[axis] + box[axis + 2] - other[axis] - other[axis + 2]) <= 1;
+				if (!start && !end) continue;
+				int distance = Math.max(other[cross] - box[cross] - box[cross + 2], box[cross] - other[cross] - other[cross + 2]);
+				if (distance >= 0 && distance < gap) {
+					gap = distance;
+					nearest = other;
+				}
+			}
+			if (nearest == null) continue;
+			int from = Math.min(box[cross], nearest[cross]);
+			int to = Math.max(box[cross] + box[cross + 2], nearest[cross] + nearest[cross + 2]);
+			int ink = Theme.lerp(Theme.accent, Theme.text, 0.6f);
+			for (int side = 0; side <= 1; side++) {
+				int edge = box[axis] + side * box[axis + 2];
+				if (Math.abs(edge - nearest[axis] - side * nearest[axis + 2]) > 1) continue;
+				boolean vertical = axis == 0;
+				Render2D.drawRoundRect(context, vertical ? edge : from - 5, vertical ? from - 5 : edge,
+						vertical ? 1 : to - from + 10, vertical ? to - from + 10 : 1, 0.5f, Theme.fade(ink, 0.8f));
+				for (int point : new int[]{from, to}) {
+					Render2D.drawCircle(context, vertical ? edge : point, vertical ? point : edge, 1.6f, ink);
+				}
+			}
+			String label = gap + " px";
+			int w = TextRenderer.smallWidth(label) + 10;
+			int mid = Math.max(box[cross], nearest[cross]) - gap / 2;
+			int center = box[axis] + box[axis + 2] / 2;
+			int x = (axis == 0 ? center : mid) - w / 2;
+			int y = (axis == 0 ? mid : center) - 8;
+			x = Math.max(1, Math.min(x, context.getScaledWindowWidth() - w - 1));
+			y = Math.max(1, Math.min(y, context.getScaledWindowHeight() - 17));
+			Render2D.drawRoundRect(context, x, y, w, 16, 8, 0xF01B1927);
+			TextRenderer.drawSmall(label, context, x + 5, y + 7, ink);
+		}
+	}
+
 	private static void renderPanel(DrawContext context, int mouseX, int mouseY, float delta) {
+		int full = 27 + huds().size() * ROW;
+		int width = context.getScaledWindowWidth() - 8;
+		int height = context.getScaledWindowHeight() - 8;
+		panelScale = Math.min(1f, Math.min(width / (float) WIDTH, height / (float) full));
+		if (panelScale <= 0f) return;
+		panelX = Math.max(4, Math.min(panelX, width + 4 - (int) Math.ceil(WIDTH * panelScale)));
+		panelY = Math.max(4, Math.min(panelY, height + 4 - (int) Math.ceil(full * panelScale)));
+		push(context, panelScale, panelX, panelY);
+		drawPanel(context, delta);
+		pop(context);
+	}
+
+	private static void drawPanel(DrawContext context, float delta) {
 		List<Module> huds = huds();
 
-		float shown = panel.overshoot();
+		float shown = Math.min(1f, panel.overshoot());
 		int full = 27 + huds.size() * ROW;
 		int width = Math.round(WIDTH * shown);
 		int height = Math.round(full * shown);
@@ -215,6 +335,8 @@ public final class HudEditor {
 			return false;
 
 		if (open && panel.get() > 0.5f) {
+			mouseX = panelX + (int) Math.floor((mouseX - panelX) / panelScale);
+			mouseY = panelY + (int) Math.floor((mouseY - panelY) / panelScale);
 			List<Module> huds = huds();
 			int row = panelY + 25;
 
@@ -231,8 +353,10 @@ public final class HudEditor {
 
 		if (button == 1) {
 			open = !open;
-			panelX = mouseX;
-			panelY = mouseY;
+			if (open) {
+				panelX = mouseX;
+				panelY = mouseY;
+			}
 			Sounds.play(Sounds.COLLAPSE);
 			return true;
 		}
@@ -250,11 +374,10 @@ public final class HudEditor {
 				if (target.claim(mouseX, mouseY))
 					return true;
 
-				int[] spot = spots.get(target);
 				int[] box = boxes.get(target);
 				dragging = target;
-				grabX = mouseX - (spot != null ? spot[0] : box[0]);
-				grabY = mouseY - (spot != null ? spot[1] : box[1]);
+				grabX = mouseX - box[0];
+				grabY = mouseY - y(target, box[1]);
 				Sounds.play(Sounds.CLICK);
 				return true;
 			}

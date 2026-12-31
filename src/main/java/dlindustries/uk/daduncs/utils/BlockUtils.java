@@ -22,8 +22,11 @@ package dlindustries.uk.daduncs.utils;
 
 import dlindustries.uk.daduncs.utils.rotation.Rotation;
 import net.minecraft.block.*;
+import net.minecraft.entity.AreaEffectCloudEntity;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.ExperienceOrbEntity;
 import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.projectile.ProjectileEntity;
 import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
@@ -32,7 +35,6 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import static dlindustries.uk.daduncs.System.mc;
-
 
 public final class BlockUtils {
 	public static boolean isBlock(BlockPos pos, Block block) {
@@ -68,7 +70,27 @@ public final class BlockUtils {
 				|| block instanceof LecternBlock
 				|| block instanceof CakeBlock
 				|| block instanceof CandleCakeBlock
-				|| block instanceof SweetBerryBushBlock;
+				|| block instanceof SweetBerryBushBlock
+				|| block instanceof AbstractSignBlock
+				|| block instanceof SignBlock
+				|| block instanceof HangingSignBlock
+				|| block instanceof WallSignBlock
+				|| block instanceof WallHangingSignBlock
+				|| block instanceof ChiseledBookshelfBlock
+				|| block instanceof CrafterBlock
+				|| block instanceof DecoratedPotBlock
+				|| block instanceof VaultBlock
+				|| block instanceof TrialSpawnerBlock
+				|| block instanceof AbstractCauldronBlock
+				|| block instanceof CauldronBlock
+				|| block instanceof ComposterBlock
+				|| block instanceof BeehiveBlock
+				|| block instanceof FlowerPotBlock
+				|| block instanceof DragonEggBlock
+				|| block instanceof AbstractCandleBlock
+				|| block instanceof CaveVinesBodyBlock
+				|| block instanceof CaveVinesHeadBlock
+				|| block instanceof ShelfBlock;
 	}
 
 	public static boolean isAxeInteractiveBlock(BlockPos pos) {
@@ -81,9 +103,9 @@ public final class BlockUtils {
 	}
 
 	public static void rotateToBlock(BlockPos pos) {
-        assert mc.player != null;
-        Rotation rotation = RotationUtils.getDirection(mc.player, pos.toCenterPos());
-		Rotation rot = RotationUtils.applyGCD(mc.player.getYaw(), mc.player.getPitch(), (float) rotation.yaw(), (float) rotation.pitch(), null, true);
+		if (mc.player == null || pos == null) return;
+		Rotation rotation = RotationUtils.getDirection(mc.player, pos.toCenterPos());
+		Rotation rot = RotationUtils.applyGCD(mc.player.getYaw(), mc.player.getPitch(), (float) rotation.yaw(), (float) rotation.pitch(), null, false);
 
 		mc.player.setPitch((float) rot.pitch());
 		mc.player.setYaw((float) rot.yaw());
@@ -105,9 +127,10 @@ public final class BlockUtils {
 	}
 
 	public static boolean canPlaceBlockClient(BlockPos block) {
+		if (mc.world == null || block == null) return false;
 		BlockPos up = block.up();
 
-		if(!mc.world.isAir(up))
+		if (!mc.world.getBlockState(up).isReplaceable())
 			return false;
 
 		double x = up.getX();
@@ -115,7 +138,11 @@ public final class BlockUtils {
 		double z = up.getZ();
 
 		List<Entity> list = mc.world.getOtherEntities(null, new Box(x, y, z, x + 1, y + 1, z + 1));
-		list.removeIf(entity -> entity instanceof ItemEntity);
+		list.removeIf(entity -> entity.isSpectator()
+				|| entity instanceof ItemEntity
+				|| entity instanceof ExperienceOrbEntity
+				|| entity instanceof ProjectileEntity
+				|| entity instanceof AreaEffectCloudEntity);
 
 		return list.isEmpty();
 	}

@@ -37,8 +37,8 @@ public final class Fly extends Module implements TickListener {
 	private static Fly instance;
 
 	public Fly() {
-		super(EncryptedString.of("Fly"), EncryptedString.of("Lets you fly"), -1, Category.MISC);
-		setTag(EncryptedString.of("BANNABLE"));
+		super(EncryptedString.of("Fly"), EncryptedString.of("Lets you fly in single-player worlds"), -1, Category.MISC);
+		setTag(EncryptedString.of("Single-player"));
 
 		addSettings(speed, through);
 		instance = this;
@@ -54,13 +54,13 @@ public final class Fly extends Module implements TickListener {
 	public void onDisable() {
 		eventManager.remove(TickListener.class, this);
 
-		if (mc.player != null) {
+		if (mc.player != null && mc.isInSingleplayer()) {
 			boolean creativeOrSpectator = mc.player.isCreative() || mc.player.isSpectator();
 
 			mc.player.getAbilities().flying = creativeOrSpectator && mc.player.getAbilities().flying;
 			mc.player.getAbilities().allowFlying = creativeOrSpectator;
 			mc.player.getAbilities().setFlySpeed(0.05f);
-			mc.player.noClip = false;
+			mc.player.noClip = mc.player.isSpectator();
 			mc.player.setNoGravity(false);
 			ghost(false);
 		}
@@ -69,7 +69,7 @@ public final class Fly extends Module implements TickListener {
 	}
 
 	public static void beforeMove() {
-		if (instance != null && instance.isEnabled() && instance.through.getValue())
+		if (instance != null && instance.isEnabled() && instance.through.getValue() && instance.mc.isInSingleplayer())
 			instance.ghosting();
 	}
 
@@ -78,20 +78,21 @@ public final class Fly extends Module implements TickListener {
 			return;
 
 		mc.player.noClip = true;
-		ghost(true);
 	}
 
 	private void ghost(boolean state) {
-		if (!mc.isInSingleplayer() || mc.getServer() == null) return;
-
-		ServerPlayerEntity player = mc.getServer().getPlayerManager().getPlayer(mc.player.getUuid());
-		if (player != null)
-			player.noClip = state;
+		var server = mc.getServer();
+		if (server == null) return;
+		var id = mc.player.getUuid();
+		server.execute(() -> {
+			ServerPlayerEntity player = server.getPlayerManager().getPlayer(id);
+			if (player != null) player.noClip = state || player.isSpectator();
+		});
 	}
 
 	@Override
 	public void onTick() {
-		if (mc.player == null)
+		if (mc.player == null || !mc.isInSingleplayer())
 			return;
 
 		mc.player.getAbilities().allowFlying = true;
@@ -120,12 +121,12 @@ public final class Fly extends Module implements TickListener {
 
 		mc.player.setVelocity(x, y, z);
 
-		mc.player.noClip = through.getValue();
+		mc.player.noClip = through.getValue() || mc.player.isSpectator();
 		mc.player.setNoGravity(through.getValue());
+		ghost(through.getValue());
 
 		if (through.getValue()) {
 			mc.player.fallDistance = 0;
-			ghost(true);
 		}
 	}
 }

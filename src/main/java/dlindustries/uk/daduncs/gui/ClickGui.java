@@ -76,7 +76,6 @@ public final class ClickGui extends Screen {
 	private static final int SLOT = 39;
 	private static final float PILL_ROUND = 10f;
 
-
 	private static final Identifier LOGO = Identifier.of("system", "textures/gui/client_icon.png");
 	private static final Identifier SEARCH = Identifier.of("system", "textures/gui/search.png");
 
@@ -102,7 +101,10 @@ public final class ClickGui extends Screen {
 	private final List<Anim> letters = new ArrayList<>();
 
 	private CharSequence tipText;
-
+	private CharSequence hoveredTip;
+	private int tipX, tipY;
+	private boolean atIcon;
+	private long lastScroll;
 
 	private boolean editing;
 	private boolean holding;
@@ -272,8 +274,6 @@ public final class ClickGui extends Screen {
 		return list;
 	}
 
-
-
 	@Override
 	protected void init() {
 		progress = 0f;
@@ -298,7 +298,10 @@ public final class ClickGui extends Screen {
 	}
 
 	private static float easeOutBack(float t) {
-		float c = 1.70158f;
+		return easeOutBack(t, 1.70158f);
+	}
+
+	private static float easeOutBack(float t, float c) {
 		float p = Math.max(0f, Math.min(1f, t)) - 1f;
 		return 1f + (c + 1f) * p * p * p + c * p * p;
 	}
@@ -395,7 +398,7 @@ public final class ClickGui extends Screen {
 		float reveal = shutting ? 1f - easeOut(closing * 1.6f) : easeOut((progress - 0.15f) / 0.55f);
 		haze = shutting ? 1f - closing * closing : easeOut(progress);
 
-		float eased = easeOutBack(progress);
+		float eased = easeOutBack(progress, 0.758f);
 		float railLift = (1f - eased) * (height - y);
 		float panelLift = -(1f - eased) * (y + PANEL_H);
 
@@ -425,10 +428,26 @@ public final class ClickGui extends Screen {
 			Render2D.drawFade(context, panelDrawX, panelDrawY, panelW, panelH, Theme.PANEL_ROUND, ClickGUI.fadeSize.getValueFloat(), ClickGUI.fadeGradient.getValue(), alpha);
 		}
 
-		if (loose > 0.01f)
-			Render2D.drawGlassRoundRect(context, railDrawX, railDrawY, railW, railH, Theme.PANEL_ROUND, Theme.SHEEN, Theme.BLUR * haze, Theme.surface, loose);
+		boolean solid = ClickGUI.solidBackground.getValue();
 
-		Render2D.drawGlassRoundRect(context, panelDrawX, panelDrawY, panelW, panelH, Theme.PANEL_ROUND, Theme.SHEEN, Theme.BLUR * haze, Theme.surface, alpha);
+		if (loose > 0.01f) {
+			if (solid) {
+				Render2D.drawRoundRect(context, railDrawX, railDrawY, railW, railH, Theme.PANEL_ROUND, Theme.fade(Theme.surfaceSolid, loose));
+				drawSidebarWash(context, railDrawX, railDrawY, railW, 170, true, loose);
+				Render2D.drawRoundOutline(context, railDrawX, railDrawY, railW, railH, Theme.PANEL_ROUND, 1f, Theme.fade(0x1CFFFFFF, loose));
+			} else {
+				Render2D.drawGlassRoundRect(context, railDrawX, railDrawY, railW, railH, Theme.PANEL_ROUND, Theme.SHEEN, Theme.BLUR * haze, Theme.surface, loose);
+			}
+		}
+
+		if (solid) {
+			Render2D.drawRoundRect(context, panelDrawX, panelDrawY, panelW, panelH, Theme.PANEL_ROUND, Theme.fade(Theme.surfaceSolid, alpha));
+			if (joined > 0.01f)
+				drawSidebarWash(context, panelDrawX, panelDrawY, RAIL_WIDE, 170, false, joined);
+			Render2D.drawRoundOutline(context, panelDrawX, panelDrawY, panelW, panelH, Theme.PANEL_ROUND, 1f, Theme.fade(0x1CFFFFFF, alpha));
+		} else {
+			Render2D.drawGlassRoundRect(context, panelDrawX, panelDrawY, panelW, panelH, Theme.PANEL_ROUND, Theme.SHEEN, Theme.BLUR * haze, Theme.surface, alpha);
+		}
 
 		int column = insetWidth();
 		float content = alpha * reveal;
@@ -473,6 +492,23 @@ public final class ClickGui extends Screen {
 		Picker.render(context, delta, alpha);
 	}
 
+	private static void drawSidebarWash(DrawContext context, int x, int y, int width, int height, boolean roundTopRight, float alpha) {
+		if (alpha <= 0.01f || width <= 0 || height <= 0)
+			return;
+
+		float r = ClickGUI.modern.getValue() ? Theme.PANEL_ROUND : 0f;
+		int topColor = Theme.fade(Theme.accent, alpha * 0.14f);
+		int bottomColor = Theme.accent & 0x00FFFFFF;
+		float[] radii = {roundTopRight ? r : 0f, r, 0f, 0f};
+
+		Matrix3x2fStack matrices = context.getMatrices();
+		matrices.pushMatrix();
+		matrices.translate(x + width, y);
+		matrices.rotate((float) (Math.PI / 2.0));
+		Draw.gradient(context, 0f, 0f, height, width, radii, topColor, bottomColor);
+		matrices.popMatrix();
+	}
+
 	private static float spread(int columnWidth) {
 		float open = (columnWidth - RAIL_W) / (float) (RAIL_WIDE - RAIL_W);
 		return Math.max(0f, Math.min(1f, (open - 0.45f) / 0.55f));
@@ -497,8 +533,13 @@ public final class ClickGui extends Screen {
 		float pillX = x + 4 + pill.get() / 2f - pillW / 2f;
 		float pillY = y + 62.5f + marker.get() * SLOT - pillH / 2f - wobble * 2f * lens;
 
-		if (!glassy || grow < 0.99f)
-			Render2D.drawBlurRoundRect(context, pillX, pillY, pillW, pillH, PILL_ROUND, 1f, Theme.BLUR * haze, Theme.slot, glassy ? alpha * (1f - grow) : alpha);
+		if (!glassy || grow < 0.99f) {
+			float pillAlpha = glassy ? alpha * (1f - grow) : alpha;
+			if (ClickGUI.solidBackground.getValue())
+				Render2D.drawRoundRect(context, pillX, pillY, pillW, pillH, PILL_ROUND, Theme.fade(Theme.slotSolid, pillAlpha));
+			else
+				Render2D.drawBlurRoundRect(context, pillX, pillY, pillW, pillH, PILL_ROUND, 1f, Theme.BLUR * haze, Theme.slot, pillAlpha);
+		}
 
 		int slot = y + 50;
 		Category under = null;
@@ -516,7 +557,9 @@ public final class ClickGui extends Screen {
 			anim.to(over || category == selected ? 1f : 0f);
 			anim.update(delta);
 
-			int colour = Theme.lerp(Theme.muted, Theme.accent, anim.get());
+			int colour = category == selected ? Theme.accent : Theme.lerp(Theme.muted, Theme.text, anim.get());
+			if (category == selected)
+				Render2D.drawRoundRect(context, x + 4, slot + 5, 2.5f, GLYPH - 10, 1.25f, Theme.fade(Theme.accent, alpha));
 
 			Render2D.drawRoundImage(context, x + 10, slot, GLYPH, GLYPH, 0f, icon(category), Theme.fade(colour, alpha));
 
@@ -578,7 +621,15 @@ public final class ClickGui extends Screen {
 		}
 	}
 
+	private int contentHeight(List<Card> list) {
+		int total = stacked(list);
+		if (selected == Category.CLIENT && query.isEmpty())
+			total += announcementCard.height(listW() - PAD * 2) + CARD_GAP;
+		return total;
+	}
+
 	private void renderList(DrawContext context, int x, int y, int w, int h, int mouseX, int mouseY, float delta, float reveal, float alpha) {
+		hoveredTip = null;
 		int listTop = y + PAD;
 		int listBottom = y + h - PAD;
 
@@ -590,16 +641,28 @@ public final class ClickGui extends Screen {
 		List<Card> list = visible();
 
 		if (list.isEmpty()) {
-			String empty = "no modules yet :((((";
-			TextRenderer.drawSmall(empty, context, x + w / 2 - TextRenderer.smallWidth(empty) / 2, y + h / 2, Theme.fade(Theme.muted, alpha * reveal));
+			String empty = "No modules in this category";
+			if (!query.isEmpty()) {
+				String term = query;
+				while (term.length() > 1 && TextRenderer.smallWidth(term) > w - 128)
+					term = term.substring(0, term.offsetByCodePoints(term.length(), -1));
+				empty = "No results for \"" + term + (term.length() < query.length() ? "..." : "") + "\"";
+				String keys = "Backspace to edit    Esc to close";
+				TextRenderer.drawSmall(keys, context, x + (w - TextRenderer.smallWidth(keys)) / 2, y + h / 2 + 11,
+						Theme.fade(Theme.lerp(Theme.muted, Theme.text, 0.4f), alpha * reveal));
+			}
+			TextRenderer.drawSmall(empty, context, x + (w - TextRenderer.smallWidth(empty)) / 2, y + h / 2 - 7, Theme.fade(Theme.text, alpha * reveal));
 			context.disableScissor();
 			return;
 		}
 
+		int total = contentHeight(list);
+		float limit = Math.max(0, total - (PANEL_H - PAD * 2));
+		scroll = Math.min(scroll, limit);
 		int cardY = (int) (listTop - scroll);
 
-		if (selected == Category.CLIENT && query.isEmpty() && announcementCard.height() > 0) {
-			int aHeight = announcementCard.height();
+		if (selected == Category.CLIENT && query.isEmpty()) {
+			int aHeight = announcementCard.height(w - PAD * 2);
 			if (cardY + aHeight >= listTop - 60 && cardY <= listBottom + 60) {
 				announcementCard.render(context, x + PAD, cardY, w - PAD * 2, mouseX, mouseY, delta, alpha * reveal);
 			}
@@ -613,26 +676,38 @@ public final class ClickGui extends Screen {
 			float step = Math.max(0f, Math.min(1f, reveal * 1.48f - Math.min(index, 8) * 0.06f));
 			int system = Math.round((1f - easeOut(step)) * 14f);
 
-			if (step > 0.01f && spotY + card.height() >= listTop - 60 && spotY <= listBottom + 60)
-				card.render(context, x + PAD + spots[index][0], spotY + system, cardW(), mouseX, mouseY, delta, alpha * step);
+			if (step > 0.01f && spotY + card.height() >= listTop - 60 && spotY <= listBottom + 60) {
+				int cardX = x + PAD + spots[index][0];
+				card.render(context, cardX, spotY + system, cardW(), mouseX, mouseY, delta, alpha * step);
+				if (mouseY >= y + 2 && mouseY < y + h - 2) {
+					if (card.hoveredSettingDescription() != null) {
+						hoveredTip = card.hoveredSettingDescription();
+						atIcon = false;
+					} else if (card.overInfo()) {
+						hoveredTip = card.module().getDescription();
+						tipX = cardX + cardW() - 24;
+						tipY = spotY + system + Card.HEAD / 2;
+						atIcon = true;
+					}
+				}
+			}
 		}
 
+		long age = java.lang.System.currentTimeMillis() - lastScroll;
+		if (limit > 0 && age < 950) {
+			float opacity = alpha * reveal * Math.min(1f, (950 - age) / 300f);
+			int viewport = listBottom - listTop;
+			float handle = Math.min(viewport, Math.max(20f, viewport * viewport / (float) total));
+			float top = listTop + (viewport - handle) * scroll / limit;
+			Render2D.drawRoundRect(context, x + w - 8, listTop, 2.5f, viewport, 1.25f, Theme.fade(Theme.divider, opacity));
+			Render2D.drawRoundRect(context, x + w - 8, top, 2.5f, handle, 1.25f, Theme.fade(Theme.lift(Theme.accent), opacity));
+		}
 		context.disableScissor();
 
 	}
 
 	private void renderTip(DrawContext context, int x, int y, int w, float delta, float alpha) {
-		CharSequence found = null;
-		for (Card card : visible()) {
-			if (card.hoveredSettingDescription() != null) {
-				found = card.hoveredSettingDescription();
-				break;
-			}
-			if (card.overInfo()) {
-				found = card.module().getDescription();
-				break;
-			}
-		}
+		CharSequence found = hoveredTip;
 
 		if (found != null)
 			tipText = found;
@@ -643,12 +718,47 @@ public final class ClickGui extends Screen {
 		if (tip.get() <= 0.01f || tipText == null)
 			return;
 
+		if (atIcon) {
+			drawModuleTip(context, alpha * tip.get());
+			return;
+		}
 		float eased = easeOutBack(tip.get());
 		int label = TextRenderer.tipWidth(tipText);
 		int textY = (int) (y - 22 - 20 * (1f - eased));
 
 		int textX = Math.max(10, x + w / 2 - label / 2);
 		TextRenderer.drawTip(tipText, context, textX, textY, Theme.fade(Theme.text, alpha * tip.get()));
+	}
+
+	private void drawModuleTip(DrawContext context, float opacity) {
+		int left = (int) Math.ceil(mapX(0)) + 5;
+		int right = (int) Math.floor(mapX(width)) - 5;
+		int maxText = Math.max(40, Math.min(286, right - left - 20));
+		List<String> lines = new ArrayList<>();
+		String line = "";
+		for (String word : tipText.toString().split("\\s+")) {
+			String next = line.isEmpty() ? word : line + " " + word;
+			if (!line.isEmpty() && TextRenderer.buttonWidth(next) > maxText) {
+				lines.add(line);
+				next = word;
+			}
+			line = next;
+		}
+		lines.add(line);
+		int wide = 20 + lines.stream().mapToInt(TextRenderer::buttonWidth).max().orElse(0);
+		int tall = 10 + 13 * lines.size();
+		int x = Math.max(left, Math.min(right - wide, tipX + 16 - wide));
+		int top = (int) Math.ceil(mapY(0)) + 4;
+		int y = tipY - tall - 17;
+		if (y < top) y = tipY + 17;
+		int backing = Theme.fade(0xF319191F, opacity);
+		Render2D.drawRoundRect(context, x, y, wide, tall, 8, backing);
+		int edge = y < tipY ? y + tall : y;
+		int direction = y < tipY ? 1 : -1;
+		for (int k = 0; k < 4; k++)
+			Render2D.drawRoundRect(context, tipX - 4 + k, edge + (direction > 0 ? k : -1 - k), 8 - 2 * k, 1, 0, backing);
+		for (int k = 0; k < lines.size(); k++)
+			TextRenderer.drawButton(lines.get(k), context, x + 10, y + 11 + 13 * k, Theme.fade(Theme.text, opacity));
 	}
 
 	private void renderSearch(DrawContext context, int x, int y, int w, float delta, float alpha) {
@@ -666,7 +776,12 @@ public final class ClickGui extends Screen {
 				? (int) (y + PANEL_H + 6 + (1f - eased) * (height / 2f + height / (2f * scale()) - y - PANEL_H))
 				: (int) (y + PANEL_H + 6 + 26 * (1f - eased));
 
-		Render2D.drawGlassRoundRect(context, barX, barY, barWidth, 32, Theme.SEARCH_ROUND, Theme.SHEEN, Theme.BLUR * haze, Theme.surface, alpha * open);
+		if (ClickGUI.solidBackground.getValue()) {
+			Render2D.drawRoundRect(context, barX, barY, barWidth, 32, Theme.SEARCH_ROUND, Theme.fade(Theme.surfaceSolid, alpha * open));
+			Render2D.drawRoundOutline(context, barX, barY, barWidth, 32, Theme.SEARCH_ROUND, 1f, Theme.fade(0x1CFFFFFF, alpha * open));
+		} else {
+			Render2D.drawGlassRoundRect(context, barX, barY, barWidth, 32, Theme.SEARCH_ROUND, Theme.SHEEN, Theme.BLUR * haze, Theme.surface, alpha * open);
+		}
 
 		if (open < 0.6f)
 			return;
@@ -774,10 +889,10 @@ public final class ClickGui extends Screen {
 		int panel = listX();
 		int cardY = (int) (y + PAD - scroll);
 
-		if (selected == Category.CLIENT && query.isEmpty() && announcementCard.height() > 0) {
+		if (selected == Category.CLIENT && query.isEmpty()) {
 			if (announcementCard.click(panel + PAD, cardY, listW() - PAD * 2, mouseX, mouseY, button))
 				return true;
-			cardY += announcementCard.height() + CARD_GAP;
+			cardY += announcementCard.height(listW() - PAD * 2) + CARD_GAP;
 		}
 
 		List<Card> list = visible();
@@ -857,17 +972,14 @@ public final class ClickGui extends Screen {
 
 	@Override
 	public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
-		int total = 0;
-		if (selected == Category.CLIENT && query.isEmpty() && announcementCard.height() > 0)
-			total += announcementCard.height() + CARD_GAP;
-
-		total += stacked(visible());
+		int total = contentHeight(visible());
 
 		float limit = Math.max(0, total - (PANEL_H - PAD * 2));
 		float before = scroll;
 		scroll = Math.max(0, Math.min(limit, scroll - (float) verticalAmount * 20f));
 
 		if (scroll != before) {
+			lastScroll = java.lang.System.currentTimeMillis();
 			Sounds.play(Sounds.SCROLL, 0.4f);
 
 			if (scrolled == 0)
@@ -949,6 +1061,7 @@ public final class ClickGui extends Screen {
 
 		if (searching) {
 			query += typed;
+			scroll = 0;
 			Sounds.play(Sounds.KEYPRESS, 0.6f);
 			return true;
 		}

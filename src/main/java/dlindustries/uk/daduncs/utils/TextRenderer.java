@@ -25,13 +25,13 @@ import dlindustries.uk.daduncs.font.GlyphPageFontRenderer;
 import dlindustries.uk.daduncs.font.ScriptFonts;
 import dlindustries.uk.daduncs.gui.Theme;
 import dlindustries.uk.daduncs.module.modules.client.ClickGUI;
+import dlindustries.uk.daduncs.module.setting.Status;
 import net.minecraft.client.gui.DrawContext;
 import org.joml.Matrix3x2fStack;
 
 import java.awt.Font;
 
 import static dlindustries.uk.daduncs.System.mc;
-
 
 public final class TextRenderer {
 
@@ -189,6 +189,25 @@ public final class TextRenderer {
 		}
 
 		face(string, Fonts.SMALLBOLD, 20, Font.BOLD).drawString(context, string, x, y - 4, color);
+	}
+
+	public static void drawStatus(Status.Value status, DrawContext context, int x, int centerY, int width, float alpha) {
+		int color = Theme.fade(status.color(), alpha);
+		String text = status.text();
+		if (tinyWidth(text) <= width) {
+			drawTiny(text, context, x, centerY - 2, color);
+			return;
+		}
+
+		String subject = status.subject();
+		if (tinyWidth(subject) > width) {
+			int start = 0;
+			while (start < subject.length() && tinyWidth("..." + subject.substring(start)) > width)
+				start++;
+			subject = "..." + subject.substring(start);
+		}
+		drawTiny(subject, context, x, centerY - 9, color);
+		drawTiny(status.message(), context, x, centerY + 5, color);
 	}
 
 	public static void drawTiny(CharSequence string, DrawContext context, int x, int y, int color) {

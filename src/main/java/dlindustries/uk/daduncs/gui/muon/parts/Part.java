@@ -25,8 +25,10 @@ import dlindustries.uk.daduncs.gui.muon.MuonGui;
 import dlindustries.uk.daduncs.gui.muon.Rect;
 import dlindustries.uk.daduncs.gui.muon.Skin;
 import dlindustries.uk.daduncs.module.setting.Setting;
+import dlindustries.uk.daduncs.module.setting.Status;
 import dlindustries.uk.daduncs.module.setting.bind;
 import dlindustries.uk.daduncs.module.setting.bool;
+import dlindustries.uk.daduncs.module.setting.button;
 import dlindustries.uk.daduncs.module.setting.colour;
 import dlindustries.uk.daduncs.module.setting.mode;
 import dlindustries.uk.daduncs.module.setting.number;
@@ -52,9 +54,22 @@ public abstract class Part<T extends Setting<?>> {
 			case number value -> new Slider(value);
 			case range value -> new Span(value);
 			case mode<?> value -> new Cycle(value);
+			case Status status -> new Part<Status>(status) {
+				@Override
+				public float wide() {
+					return Skin.tinyWidth(setting.value().text());
+				}
+
+				@Override
+				public void render(DrawContext context, float delta, float alpha, int accent) {
+					Status.Value value = setting.value();
+					Skin.tiny(context, value.text(), rect.x(), rect.centerY(), Theme.fade(value.color(), alpha));
+				}
+			};
 			case bind value when !value.isModuleKey() -> new Keybind(gui, value);
 			case colour value -> new Swatch(value);
 			case string value -> new Words(gui, value);
+			case button value -> new ButtonPart(value);
 			default -> null;
 		};
 	}

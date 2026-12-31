@@ -31,7 +31,6 @@ import org.lwjgl.glfw.GLFW;
 
 import java.awt.*;
 
-
 public final class KeybindBox extends RenderableSetting {
 	public bind keybind;
 	private Color currentAlpha;

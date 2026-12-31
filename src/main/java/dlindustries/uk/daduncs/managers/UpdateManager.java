@@ -30,6 +30,8 @@ import net.fabricmc.loader.api.VersionParsingException;
 import net.minecraft.util.Util;
 
 import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -40,8 +42,8 @@ import java.util.concurrent.CompletableFuture;
 
 public final class UpdateManager {
 
-	public static final String RELEASE_ON_GITHUB =
-			"https://api.github.com/repos/daduncs/system/releases/latest";
+	private static final String REPO = "https://api.github.com/repos/daduncs/system";
+	public static final String RELEASE_ON_GITHUB = REPO + "/releases/latest";
 
 	public static final String DISCORD_INVITE = "https://discord.gg/kP8Mj4BPXv";
 
@@ -53,6 +55,7 @@ public final class UpdateManager {
 	private volatile Release latestRelease = new Release("", RELEASES_PAGE, false);
 	private volatile boolean fetched = false;
 	private volatile boolean loading = false;
+	private volatile String buildSuffix = "";
 
 	public UpdateManager() {
 	}
@@ -81,6 +84,20 @@ public final class UpdateManager {
 					JsonObject relJson = GSON.fromJson(relResp.body(), JsonObject.class);
 					if (relJson != null) {
 						latestRelease = readRelease(relJson);
+						String tag = readString(relJson, "tag_name");
+						String current = System.INSTANCE.getVersion();
+						buildSuffix = buildStatus(current, latestRelease.version());
+						if (!tag.isEmpty() && normalize(current).equalsIgnoreCase(normalize(tag))) {
+							String ref = URLEncoder.encode(tag, StandardCharsets.UTF_8).replace("+", "%20");
+							HttpRequest commit = HttpRequest.newBuilder(relReq, (key, value) -> true)
+									.uri(URI.create(REPO + "/commits/" + ref)).build();
+							HttpResponse<String> response = client.send(commit, HttpResponse.BodyHandlers.ofString());
+							if (response.statusCode() == 200) {
+								String sha = readString(GSON.fromJson(response.body(), JsonObject.class), "sha");
+								if (sha.matches("[0-9a-fA-F]{40}"))
+									buildSuffix = " (#" + sha.substring(0, 7) + ")";
+							}
+						}
 					}
 				}
 			} catch (InterruptedException interrupted) {
@@ -99,14 +116,28 @@ public final class UpdateManager {
 		String downloadUrl = readString(json, "html_url");
 		if (json.has("assets") && json.get("assets").isJsonArray()) {
 			JsonArray assets = json.getAsJsonArray("assets");
-			if (!assets.isEmpty() && assets.get(0).isJsonObject()) {
+			if (assets.size() == 1 && assets.get(0).isJsonObject()) {
 				String assetUrl = readString(assets.get(0).getAsJsonObject(), "browser_download_url");
 				if (!assetUrl.isEmpty()) downloadUrl = assetUrl;
 			}
 		}
 		String current = System.INSTANCE == null ? "" : System.INSTANCE.getVersion();
 		return new Release(version, downloadUrl.isEmpty() ? RELEASES_PAGE : downloadUrl,
-				isNewerVersion(current, tag));
+				isNewerVersion(current, version));
+	}
+
+	public String getBuildSuffix() {
+		return buildSuffix;
+	}
+
+	private static String normalize(String version) {
+		return version.strip().replaceFirst("(?i)^[vb]+(?=[0-9])", "");
+	}
+
+	static String buildStatus(String current, String published) {
+		if (isNewerVersion(current, published)) return " (outdated)";
+		if (isNewerVersion(published, current)) return " (devbuild)";
+		return "";
 	}
 
 	private static String readString(JsonObject json, String key) {
@@ -115,8 +146,8 @@ public final class UpdateManager {
 
 	static boolean isNewerVersion(String current, String tag) {
 		try {
-			SemanticVersion installed = SemanticVersion.parse(current.strip().replaceFirst("(?i)^[vb]+", ""));
-			SemanticVersion published = SemanticVersion.parse(tag.strip().replaceFirst("(?i)^[vb]+", ""));
+			SemanticVersion installed = SemanticVersion.parse(normalize(current));
+			SemanticVersion published = SemanticVersion.parse(normalize(tag));
 			return published.compareTo(installed) > 0;
 		} catch (VersionParsingException ignored) {
 			return false;

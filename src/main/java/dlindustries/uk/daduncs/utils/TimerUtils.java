@@ -39,10 +39,6 @@ public final class TimerUtils {
 		this.lastMS = this.getCurrentMS();
 	}
 
-	public long getElapsedTime() {
-		return this.getCurrentMS() - this.lastMS;
-	}
-
 	public boolean delay(final float milliSec) {
 		return this.getTime() - this.lastMS >= milliSec;
 	}

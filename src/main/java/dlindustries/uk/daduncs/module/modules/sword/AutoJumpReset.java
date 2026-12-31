@@ -20,10 +20,13 @@
 
 package dlindustries.uk.daduncs.module.modules.sword;
 
+import dlindustries.uk.daduncs.System;
 import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.imixin.IKeyBinding;
+import dlindustries.uk.daduncs.managers.LowPriorityCoordinator;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
+import dlindustries.uk.daduncs.module.modules.render.Freecam;
 import dlindustries.uk.daduncs.module.setting.bool;
 import dlindustries.uk.daduncs.module.setting.number;
 import dlindustries.uk.daduncs.utils.EncryptedString;
@@ -50,6 +53,7 @@ public final class AutoJumpReset extends Module implements TickListener {
 				EncryptedString.of("Automatically jumps for you when you get hit so you take less knockback (not good for crystal pvp)"),
 				-1,
 				Category.SWORD);
+		setTag(EncryptedString.of("bannable"));
 		addSettings(chance, combatOnly, humanize, whileUse);
 	}
 
@@ -65,6 +69,17 @@ public final class AutoJumpReset extends Module implements TickListener {
 		eventManager.remove(TickListener.class, this);
 		resetState();
 		super.onDisable();
+	}
+
+	@Override
+	public void onPlayerChanged() {
+		if ((jumpQueued || pendingJump) && mc.options != null) {
+			((IKeyBinding) mc.options.jumpKey).resetPressed();
+		}
+		jumpQueued = false;
+		pendingJump = false;
+		targetHurtTime = 9;
+		prevHurtTime = 0;
 	}
 
 	private void resetState() {
@@ -91,7 +106,19 @@ public final class AutoJumpReset extends Module implements TickListener {
 			jumpQueued = false;
 		}
 
-		if (mc.currentScreen != null) {
+		if (!mc.player.isAlive() || mc.player.isDead() || mc.player.isSpectator()) {
+			resetState();
+			return;
+		}
+
+		Freecam freecam = System.INSTANCE != null && System.INSTANCE.getModuleManager() != null
+				? System.INSTANCE.getModuleManager().getModule(Freecam.class) : null;
+		boolean freecamActive = freecam != null && freecam.isEnabled();
+
+		if (mc.currentScreen != null || mc.getOverlay() != null || !mc.isWindowFocused()
+				|| LowPriorityCoordinator.isBlockingManualInput()
+				|| LowPriorityCoordinator.isSuppressingMovementForChat()
+				|| freecamActive) {
 			pendingJump = false;
 			prevHurtTime = mc.player.hurtTime;
 			return;
@@ -134,7 +161,7 @@ public final class AutoJumpReset extends Module implements TickListener {
 		}
 
 		if (pendingJump && currentHurtTime <= targetHurtTime && currentHurtTime >= 6) {
-			if (mc.player.isOnGround()) {
+			if (mc.player.isOnGround() && mc.options != null) {
 				if (MathUtils.randomInt(1, 100) <= chance.getValueInt()) {
 					mc.options.jumpKey.setPressed(true);
 					jumpQueued = true;

@@ -20,27 +20,34 @@
 
 package dlindustries.uk.daduncs.module.modules.spear;
 
+import dlindustries.uk.daduncs.System;
 import dlindustries.uk.daduncs.event.events.AttackListener;
 import dlindustries.uk.daduncs.event.events.PacketSendListener;
 import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
+import dlindustries.uk.daduncs.managers.SlotManager;
 import dlindustries.uk.daduncs.mixin.MinecraftClientAccessor;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.modules.crystal.HitManager;
+import dlindustries.uk.daduncs.module.modules.mace.MaceSwap;
+import dlindustries.uk.daduncs.module.modules.misc.ElytraSwap;
 import dlindustries.uk.daduncs.module.setting.bind;
 import dlindustries.uk.daduncs.module.setting.bool;
 import dlindustries.uk.daduncs.module.setting.mode;
 import dlindustries.uk.daduncs.module.setting.number;
 import dlindustries.uk.daduncs.utils.EncryptedString;
-import dlindustries.uk.daduncs.utils.InventoryUtils;
 import dlindustries.uk.daduncs.utils.KeyUtils;
 import dlindustries.uk.daduncs.utils.WorldUtils;
+import dlindustries.uk.daduncs.utils.rotation.SilentRot;
 
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.PiercingWeaponComponent;
 import net.minecraft.enchantment.Enchantment;
 import net.minecraft.enchantment.Enchantments;
+import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.entity.attribute.EntityAttributeInstance;
+import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.network.packet.Packet;
@@ -51,8 +58,6 @@ import net.minecraft.network.packet.c2s.play.PlayerInteractEntityC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractItemC2SPacket;
 import net.minecraft.registry.entry.RegistryEntry;
 import net.minecraft.util.Hand;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
 
 public final class SpearLunge extends Module implements AttackListener, TickListener, PacketSendListener {
 
@@ -122,6 +127,7 @@ public final class SpearLunge extends Module implements AttackListener, TickList
     ).setDescription(EncryptedString.of("Switches back to original hotbar slot after lunging"));
 
     private int originalSlot = -1;
+    private int selectedSpearSlot = -1;
     private boolean shouldSwitchBack = false;
     private boolean keyWasDown = false;
     private static SpearLunge instance;
@@ -144,12 +150,12 @@ public final class SpearLunge extends Module implements AttackListener, TickList
     }
 
     public boolean isLunging() {
-        return shouldSwitchBack;
+        return shouldSwitchBack || SlotManager.isOwnerActive(this);
     }
 
     @Override
     public void onEnable() {
-        eventManager.add(AttackListener.class, this);
+        eventManager.add(AttackListener.class, this, -1);
         eventManager.add(TickListener.class, this);
         eventManager.add(PacketSendListener.class, this);
         resetState();
@@ -162,15 +168,24 @@ public final class SpearLunge extends Module implements AttackListener, TickList
         eventManager.remove(TickListener.class, this);
         eventManager.remove(PacketSendListener.class, this);
 
-        if (originalSlot != -1 && mc.player != null && mc.currentScreen == null && !mc.player.isUsingItem() && AntibanbyDaduncs.canSwapSlotNow()) {
-            InventoryUtils.setInvSlot(originalSlot);
+        if (switchBack.getValue() && mc.player != null && mc.player.isAlive() && !mc.player.isSpectator()) {
+            SlotManager.cancel(this, true);
+        } else {
+            SlotManager.cancel(this, false);
         }
         resetState();
         super.onDisable();
     }
 
+    @Override
+    public void onPlayerChanged() {
+        SlotManager.cancel(this, false);
+        resetState();
+    }
+
     private void resetState() {
         originalSlot = -1;
+        selectedSpearSlot = -1;
         shouldSwitchBack = false;
         keyWasDown = false;
         actionSentThisTick = false;
@@ -196,11 +211,26 @@ public final class SpearLunge extends Module implements AttackListener, TickList
                 packet instanceof PlayerActionC2SPacket;
     }
 
+    private boolean isOtherCombatSwapActive() {
+        HitManager hitManager = HitManager.getInstance();
+        if (hitManager != null && hitManager.isEnabled() && hitManager.isSlamActive()) return true;
+        MaceSwap maceSwap = MaceSwap.getInstance();
+        if (maceSwap != null && maceSwap.isEnabled() && maceSwap.isSlamActive()) return true;
+        if (System.INSTANCE != null && System.INSTANCE.getModuleManager() != null) {
+            ElytraSwap elytraSwap = System.INSTANCE.getModuleManager().getModule(ElytraSwap.class);
+            if (elytraSwap != null && elytraSwap.isEnabled() && elytraSwap.isSwapping()) return true;
+        }
+        return SlotManager.hasActiveSwaps() && !SlotManager.isOwnerActive(this);
+    }
+
     @Override
     public void onAttack(AttackEvent event) {
+        if (event.isCancelled()) return;
         if (!mode.isMode(LungeMode.ATTACK)) return;
         if (mc.player == null || mc.world == null || mc.interactionManager == null || mc.currentScreen != null) return;
-        if (((MinecraftClientAccessor) mc).getAttackCooldown() > 0 || mc.crosshairTarget == null) return;
+        if (!mc.player.isAlive() || mc.getOverlay() != null || !mc.isWindowFocused()) return;
+        if (((MinecraftClientAccessor) mc).getAttackCooldown() > 0 || mc.crosshairTarget == null
+                || mc.interactionManager.isBreakingBlock() || SilentRot.on()) return;
         if (mc.player.isSpectator() || mc.player.isUsingItem() || mc.player.isRiding() || mc.interactionManager.isFlyingLocked()) return;
         if (isHoldingSpearWithLunge()) return;
         if (!isHoldingAllowed()) return;
@@ -208,60 +238,77 @@ public final class SpearLunge extends Module implements AttackListener, TickList
 
         if (actionSentThisTick || !AntibanbyDaduncs.canSwapSlotNow() || !AntibanbyDaduncs.canAttackNow() || AntibanbyDaduncs.isSlotPending()) return;
 
-        HitManager hitManager = HitManager.getInstance();
-        if (hitManager != null && hitManager.isEnabled() && hitManager.isSlamActive()) return;
+        if (isOtherCombatSwapActive()) return;
 
         int spearSlot = getSpearSlotWithLunge();
         if (spearSlot == -1) return;
         if (!isCooledDown(spearSlot)) return;
 
-        event.cancel();
-
-        originalSlot = mc.player.getInventory().getSelectedSlot();
-        if (!InventoryUtils.setInvSlot(spearSlot)) {
-            originalSlot = -1;
+        int prevSlot = mc.player.getInventory().getSelectedSlot();
+        if (spearSlot == prevSlot) {
+            if (sendStabPacket()) {
+                event.cancel();
+            }
             return;
         }
 
-        if (!sendStabPacket()) {
+        if (!SlotManager.swapTo(this, spearSlot, false, 1, switchBack.getValue(), null)) {
+            return;
+        }
+
+        if (sendStabPacket()) {
+            event.cancel();
+            originalSlot = prevSlot;
+            selectedSpearSlot = spearSlot;
             shouldSwitchBack = true;
             swapTick = mc.player.age;
-            return;
+        } else {
+            SlotManager.cancel(this, switchBack.getValue());
         }
-
-        shouldSwitchBack = true;
-        swapTick = mc.player.age;
     }
 
     @Override
     public void onTick() {
         if (mc.player == null || mc.world == null) {
+            SlotManager.cancel(this, false);
             resetState();
             return;
         }
 
-        actionSentThisTick = false;
+        if (mc.currentScreen != null || mc.getOverlay() != null || !mc.isWindowFocused()
+                || !mc.player.isAlive() || mc.player.isSpectator()) {
+            keyWasDown = false;
+            shouldSwitchBack = false;
+            selectedSpearSlot = -1;
+            originalSlot = -1;
+            if (!mc.player.isAlive() || mc.player.isSpectator()) {
+                SlotManager.cancel(this, false);
+            }
+            return;
+        }
 
         if (shouldSwitchBack) {
-            if (mc.player.age > swapTick && mc.currentScreen == null && !mc.player.isUsingItem()) {
-                if (AntibanbyDaduncs.canSwapSlotNow() && !AntibanbyDaduncs.isSlotPending()) {
-                    if (switchBack.getValue() && originalSlot >= 0 && originalSlot <= 8) {
-                        InventoryUtils.setInvSlot(originalSlot);
-                    }
-                    originalSlot = -1;
-                    shouldSwitchBack = false;
-                }
+            if (mc.player.getInventory().getSelectedSlot() != selectedSpearSlot
+                    || (mc.player.age > swapTick && !SlotManager.isOwnerActive(this))) {
+                shouldSwitchBack = false;
+                selectedSpearSlot = -1;
+                originalSlot = -1;
             }
         }
 
-        if (mode.isMode(LungeMode.KEYPRESS) && mc.currentScreen == null && mc.interactionManager != null
-                && !mc.player.isSpectator() && !mc.player.isUsingItem() && !mc.player.isRiding()
-                && !mc.interactionManager.isFlyingLocked()) {
+        if (mode.isMode(LungeMode.KEYPRESS)) {
             boolean keyDown = KeyUtils.isKeyPressed(activateKey.getKey());
+            if (mc.interactionManager == null || mc.player.isUsingItem() || mc.player.isRiding()
+                    || mc.interactionManager.isFlyingLocked()) {
+                keyWasDown = keyDown;
+                return;
+            }
             if (keyDown && !keyWasDown) {
-                HitManager hitManager = HitManager.getInstance();
-                boolean slamActive = hitManager != null && hitManager.isEnabled() && hitManager.isSlamActive();
-                if (!slamActive && isHoldingSpearWithLunge()) {
+                boolean blocked = ((MinecraftClientAccessor) mc).getAttackCooldown() > 0
+                        || mc.interactionManager.isBreakingBlock()
+                        || SilentRot.on()
+                        || isOtherCombatSwapActive();
+                if (!blocked && isHoldingSpearWithLunge()) {
                     int heldSlot = mc.player.getInventory().getSelectedSlot();
                     if (!actionSentThisTick && AntibanbyDaduncs.canAttackNow() && !AntibanbyDaduncs.isSlotPending() && isCooledDown(heldSlot)) {
                         sendStabPacket();
@@ -270,17 +317,22 @@ public final class SpearLunge extends Module implements AttackListener, TickList
                     return;
                 }
 
-                if (!slamActive && !shouldSwitchBack && !actionSentThisTick && AntibanbyDaduncs.canSwapSlotNow()
+                if (!blocked && !shouldSwitchBack && !actionSentThisTick && AntibanbyDaduncs.canSwapSlotNow()
                         && AntibanbyDaduncs.canAttackNow() && !AntibanbyDaduncs.isSlotPending()) {
                     int spearSlot = getSpearSlotWithLunge();
                     if (spearSlot != -1 && isCooledDown(spearSlot)) {
-                        originalSlot = mc.player.getInventory().getSelectedSlot();
-                        if (InventoryUtils.setInvSlot(spearSlot)) {
+                        int prevSlot = mc.player.getInventory().getSelectedSlot();
+                        if (spearSlot == prevSlot) {
                             sendStabPacket();
-                            shouldSwitchBack = true;
-                            swapTick = mc.player.age;
-                        } else {
-                            originalSlot = -1;
+                        } else if (SlotManager.swapTo(this, spearSlot, false, 1, switchBack.getValue(), null)) {
+                            if (sendStabPacket()) {
+                                originalSlot = prevSlot;
+                                selectedSpearSlot = spearSlot;
+                                shouldSwitchBack = true;
+                                swapTick = mc.player.age;
+                            } else {
+                                SlotManager.cancel(this, switchBack.getValue());
+                            }
                         }
                     }
                 }
@@ -291,7 +343,12 @@ public final class SpearLunge extends Module implements AttackListener, TickList
 
     private boolean sendStabPacket() {
         if (mc.player == null || mc.world == null || mc.interactionManager == null || mc.getNetworkHandler() == null) return false;
-        if (mc.currentScreen != null || mc.player.isRiding() || mc.interactionManager.isFlyingLocked()) return false;
+        if (mc.currentScreen != null || !mc.player.isAlive() || mc.player.isSpectator()
+                || mc.getOverlay() != null || !mc.isWindowFocused()
+                || mc.player.isRiding() || mc.interactionManager.isFlyingLocked()
+                || mc.interactionManager.isBreakingBlock()
+                || ((MinecraftClientAccessor) mc).getAttackCooldown() > 0
+                || SilentRot.on() || isOtherCombatSwapActive()) return false;
         ItemStack mainHand = mc.player.getMainHandStack();
         if (!mainHand.isItemEnabled(mc.world.getEnabledFeatures())) return false;
         if (mc.player.isBelowMinimumAttackCharge(mainHand, 0)) return false;
@@ -299,9 +356,12 @@ public final class SpearLunge extends Module implements AttackListener, TickList
         if (piercing == null || !AntibanbyDaduncs.canAttackNow() || AntibanbyDaduncs.isSlotPending()) return false;
 
         mc.interactionManager.attackWithPiercingWeapon(piercing);
-        mc.player.swingHand(Hand.MAIN_HAND);
-        actionSentThisTick = true;
-        return true;
+        if (AntibanbyDaduncs.isAttackSent()) {
+            mc.player.swingHand(Hand.MAIN_HAND);
+            actionSentThisTick = true;
+            return true;
+        }
+        return false;
     }
 
     private boolean isCooledDown(int spearSlot) {
@@ -314,17 +374,43 @@ public final class SpearLunge extends Module implements AttackListener, TickList
         if (mc.player.getItemCooldownManager().isCoolingDown(spearStack)) {
             return false;
         }
-        // Vanilla doAttack() refuses piercing stabs below MINIMUM_ATTACK_CHARGE (1.0 on spears).
-        if (mc.player.isBelowMinimumAttackCharge(spearStack, 0)) {
-            return false;
+
+        ItemStack heldStack = mc.player.getMainHandStack();
+        boolean sameSlot = spearSlot == mc.player.getInventory().getSelectedSlot();
+        EntityAttributeInstance attackSpeedAttr = sameSlot ? null : mc.player.getAttributeInstance(EntityAttributes.ATTACK_SPEED);
+        EntityAttributeInstance backupAttr = null;
+        if (attackSpeedAttr != null) {
+            backupAttr = new EntityAttributeInstance(EntityAttributes.ATTACK_SPEED, i -> {});
+            backupAttr.setFrom(attackSpeedAttr);
+            heldStack.applyAttributeModifiers(EquipmentSlot.MAINHAND, (attr, mod) -> {
+                if (attr.equals(EntityAttributes.ATTACK_SPEED)) {
+                    attackSpeedAttr.removeModifier(mod);
+                }
+            });
+            spearStack.applyAttributeModifiers(EquipmentSlot.MAINHAND, (attr, mod) -> {
+                if (attr.equals(EntityAttributes.ATTACK_SPEED)) {
+                    attackSpeedAttr.removeModifier(mod.id());
+                    attackSpeedAttr.addTemporaryModifier(mod);
+                }
+            });
         }
-        if (cooldown.isMode(CooldownMode.VANILLA)) {
-            float required = cooldownThreshold.getValueFloat() / 100.0F;
-            return mc.player.getAttackCooldownProgress(0.0F) >= required;
-        } else if (cooldown.isMode(CooldownMode.PAPER)) {
-            return mc.player.getAttackCooldownProgress(0.0F) >= 1.0F;
+        try {
+
+            if (mc.player.isBelowMinimumAttackCharge(spearStack, 0)) {
+                return false;
+            }
+            if (cooldown.isMode(CooldownMode.VANILLA)) {
+                float required = cooldownThreshold.getValueFloat() / 100.0F;
+                return mc.player.getAttackCooldownProgress(0.0F) >= required;
+            } else if (cooldown.isMode(CooldownMode.PAPER)) {
+                return mc.player.getAttackCooldownProgress(0.0F) >= 1.0F;
+            }
+            return true;
+        } finally {
+            if (attackSpeedAttr != null && backupAttr != null) {
+                attackSpeedAttr.setFrom(backupAttr);
+            }
         }
-        return true;
     }
 
     private boolean isHoldingAllowed() {

@@ -20,7 +20,6 @@
 
 package dlindustries.uk.daduncs.module.modules.mace;
 
-import dlindustries.uk.daduncs.event.events.HudListener;
 import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
 import dlindustries.uk.daduncs.module.Category;
@@ -32,39 +31,29 @@ import dlindustries.uk.daduncs.utils.EncryptedString;
 import dlindustries.uk.daduncs.utils.InventoryUtils;
 import dlindustries.uk.daduncs.utils.KeyUtils;
 import dlindustries.uk.daduncs.utils.RotationUtils;
-import dlindustries.uk.daduncs.utils.rotation.Rotation;
 import dlindustries.uk.daduncs.utils.rotation.SilentRot;
 import net.minecraft.block.ShapeContext;
 import net.minecraft.entity.Entity;
-import net.minecraft.entity.EntityDimensions;
 import net.minecraft.entity.EntityType;
+import net.minecraft.entity.projectile.AbstractWindChargeEntity;
 import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
+import net.minecraft.item.EnderPearlItem;
 import net.minecraft.item.Items;
 import net.minecraft.item.WindChargeItem;
+import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 import org.lwjgl.glfw.GLFW;
 
-public final class Grappler extends Module implements TickListener, HudListener {
+public final class Grappler extends Module implements TickListener {
 
-	private static final int MAX_INTERCEPT_TICKS = 100;
 	private static final double WIND_BOX_Y_OFFSET = -0.15F;
-	// Sample both single-axis and combined deviations from vanilla's launch direction.
-	private static final Vec3d[] WIND_SPREAD_SAMPLES = {
-			Vec3d.ZERO, new Vec3d(0.017, 0, 0), new Vec3d(-0.017, 0, 0),
-			new Vec3d(0, 0.017, 0), new Vec3d(0, -0.017, 0),
-			new Vec3d(0, 0, 0.017), new Vec3d(0, 0, -0.017),
-			new Vec3d(0.010, 0.010, 0.010), new Vec3d(0.010, 0.010, -0.010),
-			new Vec3d(0.010, -0.010, 0.010), new Vec3d(0.010, -0.010, -0.010),
-			new Vec3d(-0.010, 0.010, 0.010), new Vec3d(-0.010, 0.010, -0.010),
-			new Vec3d(-0.010, -0.010, 0.010), new Vec3d(-0.010, -0.010, -0.010)
-	};
-	private static final int NOMINAL_TIMING_WEIGHT = 5;
 
 	private final bind activateKey = new bind(EncryptedString.of("Activate Key"), GLFW.GLFW_MOUSE_BUTTON_MIDDLE, false)
 			.setDescription(EncryptedString.of("Key to activate pearl catching (default: Middle Mouse Button)"));
@@ -80,30 +69,23 @@ public final class Grappler extends Module implements TickListener, HudListener 
 
 	private int stage = 0;
 	private int prevSlot = -1;
+	private int expectedSlot = -1;
 	private int startTick = -1;
 	private int pearlThrownAge = -1;
 	private int rotateStartAge = -1;
-	private int stepCounter = 0;
 	private int holdSilentTicks = -1;
 	private int lastStepTick = -1;
 	private int latestPearlIdBeforeThrow = -1;
+	private int pearlAgeOffset;
 
 	private boolean wasKeyPressed = false;
-	private boolean windChargeThrown = false;
+	private boolean returningSilent = false;
 
-	private Vec3d pearlStartPos = Vec3d.ZERO;
-	private Vec3d pearlStartVel = Vec3d.ZERO;
+	private EnderPearlEntity trackedPearl;
+	private GrapplerAim.Pearl predictedPearl;
 
-	private float targetYaw = 0.0f;
-	private float targetPitch = 0.0f;
 	private float currentYaw = 0.0f;
 	private float currentPitch = 0.0f;
-	private float startRotYaw = 0.0f;
-	private float startRotPitch = 0.0f;
-	private float pearlThrowYaw = 0.0f;
-	private double lastDistH = 0.0;
-	private long flickStartTime = 0L;
-	private final double[] gcdRemainder = new double[2];
 
 	public Grappler() {
 		super(EncryptedString.of("Grappler"),
@@ -116,7 +98,6 @@ public final class Grappler extends Module implements TickListener, HudListener 
 	@Override
 	public void onEnable() {
 		eventManager.add(TickListener.class, this);
-		eventManager.add(HudListener.class, this);
 		reset();
 		super.onEnable();
 	}
@@ -124,53 +105,59 @@ public final class Grappler extends Module implements TickListener, HudListener 
 	@Override
 	public void onDisable() {
 		eventManager.remove(TickListener.class, this);
-		eventManager.remove(HudListener.class, this);
-		holdSilentTicks = -1;
-		SilentRot.stop(this);
-		finish();
+		if (SilentRot.isOwnedBy(this) && mc.player != null && mc.world != null
+				&& mc.player.isAlive() && !mc.player.isDead()
+				&& !mc.player.isSpectator() && !mc.player.hasVehicle()) {
+			holdSilentTicks = -1;
+			returningSilent = false;
+			SilentRot.releaseGracefully(this);
+		} else {
+			stopSilentImmediately();
+		}
+		wasKeyPressed = false;
+		reset();
 		super.onDisable();
 	}
 
 	@Override
 	public void onPlayerChanged() {
-		holdSilentTicks = -1;
+		stopSilentImmediately();
+		wasKeyPressed = false;
 		reset();
-	}
-
-	@Override
-	public void onRenderHud(HudEvent event) {
-		if (!SilentRot.isAvailableTo(this)) return;
-		if (mc.player == null || stage != 5 || silent.getValue())
-			return;
-
-		long elapsed = System.currentTimeMillis() - flickStartTime;
-		double progress = Math.min(1.0, (double) elapsed / 50.0);
-		double eased = RotationUtils.minimumJerk(progress);
-
-		float interpYaw = startRotYaw + (float) (MathHelper.wrapDegrees(targetYaw - startRotYaw) * eased);
-		float interpPitch = startRotPitch + (float) ((targetPitch - startRotPitch) * eased);
-
-		Rotation rot = RotationUtils.applyGCD(mc.player.getYaw(), mc.player.getPitch(), interpYaw, interpPitch, gcdRemainder, true);
-		mc.player.setYaw((float) rot.yaw());
-		mc.player.setPitch((float) rot.pitch());
-		currentYaw = (float) rot.yaw();
-		currentPitch = (float) rot.pitch();
 	}
 
 	@Override
 	public void onTick() {
 		if (mc.player == null || mc.world == null) {
-			holdSilentTicks = -1;
-			SilentRot.stop(this);
+			stopSilentImmediately();
 			reset();
 			return;
 		}
 
-		if (mc.currentScreen != null) {
-			holdSilentTicks = -1;
-			SilentRot.stop(this);
+		if (!mc.player.isAlive() || mc.player.isDead() || mc.player.isSpectator() || mc.player.hasVehicle()) {
+			wasKeyPressed = false;
+			stopSilentImmediately();
 			if (stage != 0) {
-				finish();
+				reset();
+			}
+			return;
+		}
+
+		if (mc.currentScreen != null || mc.getOverlay() != null || !mc.isWindowFocused()) {
+			wasKeyPressed = false;
+			if (SilentRot.isOwnedBy(this)) {
+				currentYaw = SilentRot.yaw();
+				currentPitch = SilentRot.pitch();
+				SilentRot.set(currentYaw, currentPitch, this);
+				holdSilentTicks = -1;
+				returningSilent = true;
+				lastStepTick = -1;
+			} else {
+				holdSilentTicks = -1;
+				returningSilent = false;
+			}
+			if (stage != 0) {
+				reset();
 			}
 			return;
 		}
@@ -187,19 +174,41 @@ public final class Grappler extends Module implements TickListener, HudListener 
 		}
 
 		if (holdSilentTicks >= 0) {
-			if (mc.player.age < holdSilentTicks) {
-				if (silent.getValue()) {
-					SilentRot.set(currentYaw, currentPitch, this);
-				}
-			} else {
-				SilentRot.stop(this);
+			if (!SilentRot.isOwnedBy(this)) {
 				holdSilentTicks = -1;
-				currentYaw = 0.0f;
-				currentPitch = 0.0f;
+				returningSilent = false;
+			} else if (!silent.getValue() || mc.player.age >= holdSilentTicks) {
+				holdSilentTicks = -1;
+				beginSilentReturn();
+			} else {
+				SilentRot.set(currentYaw, currentPitch, this);
 			}
+		} else if (returningSilent) {
+			stepSilentReturn();
+		}
+
+		if (expectedSlot >= 0 && mc.player.getInventory().getSelectedSlot() != expectedSlot) {
+			prevSlot = -1;
+			finish();
+			return;
 		}
 
 		if (!SilentRot.isAvailableTo(this)) return;
+		if (stage == 4 || stage == 5) {
+			if (trackedPearl == null) {
+				EnderPearlEntity latest = findLatestOwnedPearl();
+				if (latest != null && latest.getId() > latestPearlIdBeforeThrow) {
+					trackedPearl = latest;
+					var observed = new GrapplerAim.Pearl(latest.getEntityPos(), latest.getVelocity(), latest.age);
+					pearlAgeOffset = GrapplerAim.observedAge(observed, predictedPearl.pos(),
+							mc.player.age - pearlThrownAge, this::inWater) - latest.age;
+				}
+			} else if (trackedPearl.isRemoved() || trackedPearl.getOwner() != mc.player) {
+
+				finish();
+				return;
+			}
+		}
 		switch (stage) {
 			case 1: {
 				if (!hasHotbarItems()) {
@@ -210,6 +219,7 @@ public final class Grappler extends Module implements TickListener, HudListener 
 					break;
 				}
 				if (InventoryUtils.selectItemFromHotbar(Items.ENDER_PEARL)) {
+					expectedSlot = mc.player.getInventory().getSelectedSlot();
 					stage = 2;
 				}
 				break;
@@ -222,20 +232,21 @@ public final class Grappler extends Module implements TickListener, HudListener 
 					return;
 				}
 
+				if (holdSilentTicks >= 0 || returningSilent) {
+					return;
+				}
 				if (mc.player.isUsingItem() || !AntibanbyDaduncs.canUseItemNow(Hand.MAIN_HAND)
 						|| mc.player.getItemCooldownManager().isCoolingDown(mc.player.getMainHandStack())) {
 					return;
 				}
 
+				EnderPearlEntity previousPearl = findLatestOwnedPearl();
 				if (!dlindustries.uk.daduncs.utils.WorldUtils.useItem(mc.player, Hand.MAIN_HAND)) return;
 
-				EnderPearlEntity previousPearl = findLatestOwnedPearl();
 				latestPearlIdBeforeThrow = previousPearl == null ? -1 : previousPearl.getId();
-				pearlStartPos = mc.player.getEyePos().add(0.0, -0.1F, 0.0);
-				Vec3d look = RotationUtils.getPlayerLookVec(mc.player.getYaw(), mc.player.getPitch());
-				pearlStartVel = look.multiply(1.5).add(getLaunchMovement());
 				pearlThrownAge = mc.player.age;
-				pearlThrowYaw = mc.player.getYaw();
+				predictedPearl = new GrapplerAim.Pearl(mc.player.getEyePos().add(0, -0.1F, 0),
+						GrapplerAim.launch(mc.player.getYaw(), mc.player.getPitch(), EnderPearlItem.POWER, getLaunchMovement()), 0);
 
 				stage = 4;
 				break;
@@ -248,20 +259,13 @@ public final class Grappler extends Module implements TickListener, HudListener 
 					finish();
 					break;
 				}
+				expectedSlot = mc.player.getInventory().getSelectedSlot();
 				stage = 5;
-				stepCounter = 0;
-				windChargeThrown = false;
+				holdSilentTicks = -1;
+				returningSilent = false;
 				rotateStartAge = -1;
 				lastStepTick = -1;
-				flickStartTime = System.currentTimeMillis();
-				startRotYaw = mc.player.getYaw();
-				startRotPitch = mc.player.getPitch();
-				gcdRemainder[0] = 0;
-				gcdRemainder[1] = 0;
-
-				if (calculateTargetRotation()) {
-					stepRotation();
-				}
+				aimAndFire();
 				break;
 			}
 			case 5: {
@@ -279,7 +283,7 @@ public final class Grappler extends Module implements TickListener, HudListener 
 	}
 
 	public boolean isThrowing() {
-		return stage != 0 || holdSilentTicks >= 0;
+		return stage != 0 || holdSilentTicks >= 0 || returningSilent;
 	}
 
 	private void startCatchSequence() {
@@ -289,22 +293,15 @@ public final class Grappler extends Module implements TickListener, HudListener 
 
 		prevSlot = mc.player.getInventory().getSelectedSlot();
 		pearlThrownAge = -1;
-		windChargeThrown = false;
 		startTick = mc.player.age;
 		rotateStartAge = -1;
-		stepCounter = 0;
-		gcdRemainder[0] = 0;
-		gcdRemainder[1] = 0;
-		pearlThrowYaw = mc.player.getYaw();
-		currentYaw = mc.player.getYaw();
-		currentPitch = mc.player.getPitch();
-		startRotYaw = mc.player.getYaw();
-		startRotPitch = mc.player.getPitch();
 		stage = 1;
 	}
 
 	private void handleAimAndFire() {
-		if (windChargeThrown) {
+		if ((silent.getValue() && rotateStartAge >= 0 && !SilentRot.isOwnedBy(this))
+				|| (!silent.getValue() && SilentRot.isOwnedBy(this))) {
+			finish();
 			return;
 		}
 		if (!mc.player.getMainHandStack().isOf(Items.WIND_CHARGE)) {
@@ -314,138 +311,51 @@ public final class Grappler extends Module implements TickListener, HudListener 
 			return;
 		}
 
-		stepCounter++;
-
-		if (calculateTargetRotation()) {
-			stepRotation();
-
-			boolean ageCheck = rotateStartAge >= 0 && mc.player.age > rotateStartAge;
-			boolean pitchCheck = Math.abs(currentPitch - targetPitch) <= 4.0f;
-			boolean yawCheck = (lastDistH < 0.08 || Math.abs(targetPitch) >= 80.0f || Math.abs(currentPitch) >= 80.0f)
-					|| Math.abs(MathHelper.wrapDegrees(currentYaw - targetYaw)) <= 4.0f;
-			boolean angleCheck = pitchCheck && yawCheck;
-
-			if (ageCheck && angleCheck) {
-				fireWindCharge(true);
-				return;
-			}
-		}
-
-		if (stepCounter > 20) {
-			if (rotateStartAge >= 0 && mc.player.age > rotateStartAge) {
-				fireWindCharge(true);
-			} else if (rotateStartAge < 0) {
-				fireWindCharge(false);
-			}
-		}
+		aimAndFire();
 	}
 
-	private void fireWindCharge(boolean aligned) {
-		if (mc.player.isUsingItem() || !AntibanbyDaduncs.canUseItemNow(Hand.MAIN_HAND)
-				|| mc.player.getItemCooldownManager().isCoolingDown(mc.player.getMainHandStack())) {
-			return;
-		}
+	private void aimAndFire() {
+		if (lastStepTick == mc.player.age) return;
+		int age = mc.player.age - pearlThrownAge;
+		GrapplerAim.Pearl pearl = trackedPearl == null ? predictedPearl
+				: new GrapplerAim.Pearl(trackedPearl.getEntityPos(), trackedPearl.getVelocity(), trackedPearl.age + pearlAgeOffset);
+		Box bounds = EntityType.WIND_CHARGE.getDimensions().getBoxAt(new Vec3d(0, WIND_BOX_Y_OFFSET, 0));
+		GrapplerAim.Charge charge = new GrapplerAim.Charge(mc.player.getEyePos(), getLaunchMovement(),
+				WindChargeItem.POWER, bounds);
+		GrapplerAim aim = GrapplerAim.solve(pearl, age, charge,
+				rotateStartAge < 0 ? getInitialRotationYaw() : currentYaw,
+				rotateStartAge < 0 ? getInitialRotationPitch() : currentPitch,
+				RotationUtils.mouseScale(), this::inWater, this::firstObstacle);
+		if (aim == null) return;
 
-		if (silent.getValue()) {
-			if (aligned) SilentRot.set(currentYaw, currentPitch, this);
-		} else {
-			mc.player.setYaw(currentYaw);
-			mc.player.setPitch(currentPitch);
-		}
-
-		boolean used = dlindustries.uk.daduncs.utils.WorldUtils.useItem(mc.player, Hand.MAIN_HAND);
-		if (used && aligned && silent.getValue()) holdSilentTicks = mc.player.age + 2;
-
-		if (!used) return;
-		windChargeThrown = true;
-		stage = 6;
-	}
-
-	private void stepRotation() {
-		if (lastStepTick == mc.player.age) {
-			if (silent.getValue()) {
-				SilentRot.set(currentYaw, currentPitch, this);
-			}
-			return;
-		}
 		lastStepTick = mc.player.age;
-
-		double sens = mc.options != null && mc.options.getMouseSensitivity() != null
-				? mc.options.getMouseSensitivity().getValue() : 0.5;
-		double fSens = sens * 0.6 + 0.2;
-		float f = (float) (fSens * fSens * fSens * 8.0 * 0.15);
-		int maxSteps = Math.max(1, (int) (60.0f / f));
-
-		float startY = rotateStartAge >= 0 ? currentYaw : mc.player.getYaw();
-		float startP = rotateStartAge >= 0 ? currentPitch : MathHelper.clamp(mc.player.getPitch(), -90.0f, 90.0f);
-
-		float diffY = MathHelper.wrapDegrees(targetYaw - startY);
-		int nYaw = Math.round(diffY / f);
-		if (nYaw > maxSteps) nYaw = maxSteps;
-		else if (nYaw < -maxSteps) nYaw = -maxSteps;
-		currentYaw = startY + (float) nYaw * f;
-
-		float diffP = targetPitch - startP;
-		int nPitch = Math.round(diffP / f);
-		if (nPitch > maxSteps) nPitch = maxSteps;
-		else if (nPitch < -maxSteps) nPitch = -maxSteps;
-
-		int maxUp = (int) Math.floor((90.0f - startP) / f);
-		int maxDown = (int) Math.ceil((-90.0f - startP) / f);
-		if (nPitch > maxUp) nPitch = maxUp;
-		if (nPitch < maxDown) nPitch = maxDown;
-		currentPitch = MathHelper.clamp(startP + (float) nPitch * f, -90.0f, 90.0f);
-
-		if (rotateStartAge < 0) {
-			rotateStartAge = mc.player.age;
-		}
-
+		if (rotateStartAge < 0) rotateStartAge = mc.player.age;
+		currentYaw = aim.yaw();
+		currentPitch = aim.pitch();
 		if (silent.getValue()) {
 			SilentRot.set(currentYaw, currentPitch, this);
 		} else {
 			mc.player.setYaw(currentYaw);
 			mc.player.setPitch(currentPitch);
-		}
-	}
-
-	private boolean calculateTargetRotation() {
-		if (mc.world == null || mc.player == null || pearlThrownAge < 0) {
-			return false;
+			mc.player.lastYaw = currentYaw;
+			mc.player.lastPitch = currentPitch;
 		}
 
-		// Both uses follow their movement packets, so their relative launch time is the tick gap.
-		int pearlAge = Math.max(0, mc.player.age - pearlThrownAge);
-		int elapsedTicks = pearlAge;
-		Vec3d pearlPos = pearlStartPos;
-		Vec3d pearlVel = pearlStartVel;
-		EnderPearlEntity pearl = findLatestOwnedPearl();
-		if (pearl != null && pearl.getId() > latestPearlIdBeforeThrow && pearl.age <= elapsedTicks) {
-			// Use the spawned pearl to account for the random spread applied at launch.
-			pearlPos = pearl.getEntityPos();
-			pearlVel = pearl.getVelocity();
-			elapsedTicks -= pearl.age;
-		}
-		for (int i = 0; i < elapsedTicks; i++) {
-			pearlVel = nextPearlVelocity(pearlVel);
-			pearlPos = pearlPos.add(pearlVel);
+		if (trackedPearl == null || mc.player.age <= rotateStartAge || !aim.canFire()) return;
+		if (mc.player.isUsingItem() || !AntibanbyDaduncs.canUseItemNow(Hand.MAIN_HAND)
+				|| mc.player.getItemCooldownManager().isCoolingDown(mc.player.getMainHandStack())) {
+			return;
 		}
 
-		Vec3d aim = solveInterceptDirection(mc.player.getEyePos(), getLaunchMovement(), pearlPos, pearlVel,
-				pearlAge, WindChargeItem.POWER, EntityType.WIND_CHARGE.getDimensions());
-		if (aim == null) {
-			return false;
-		}
-
-		lastDistH = aim.horizontalLength();
-		targetPitch = (float) -Math.toDegrees(Math.atan2(aim.y, lastDistH));
-		targetYaw = lastDistH < 1.0E-6 ? pearlThrowYaw : (float) (Math.toDegrees(Math.atan2(aim.z, aim.x)) - 90.0);
-		return true;
+		if (!dlindustries.uk.daduncs.utils.WorldUtils.useItem(mc.player, Hand.MAIN_HAND)) return;
+		if (silent.getValue()) holdSilentTicks = mc.player.age + 2;
+		stage = 6;
 	}
 
 	private EnderPearlEntity findLatestOwnedPearl() {
 		EnderPearlEntity latest = null;
 		for (Entity entity : mc.world.getEntities()) {
-			if (entity instanceof EnderPearlEntity pearl && pearl.getOwner() == mc.player
+			if (entity instanceof EnderPearlEntity pearl && !pearl.isRemoved() && pearl.getOwner() == mc.player
 					&& (latest == null || pearl.getId() > latest.getId())) {
 				latest = pearl;
 			}
@@ -458,67 +368,23 @@ public final class Grappler extends Module implements TickListener, HudListener 
 		return mc.player.isOnGround() ? new Vec3d(movement.x, 0.0, movement.z) : movement;
 	}
 
-	private static Vec3d nextPearlVelocity(Vec3d velocity) {
-		return velocity.add(0.0, -0.03, 0.0).multiply(0.99F);
+	private boolean inWater(Vec3d pos) {
+		return mc.world.getFluidState(BlockPos.ofFloored(pos)).isIn(FluidTags.WATER);
 	}
 
-	private Vec3d solveInterceptDirection(Vec3d origin, Vec3d movement, Vec3d pearlPos, Vec3d pearlVel,
-			int pearlAge, double speed, EntityDimensions windSize) {
-		// Index 1 is the pearl at charge launch. The adjacent phases model a one-tick packet timing shift.
-		Vec3d[] path = new Vec3d[MAX_INTERCEPT_TICKS + 4];
-		path[1] = pearlPos.subtract(origin);
-		path[0] = path[1].subtract(pearlVel);
-		int lastPoint = 1;
-		for (int i = 2; i < path.length; i++) {
-			pearlVel = nextPearlVelocity(pearlVel);
-			Vec3d nextPearlPos = pearlPos.add(pearlVel);
-			BlockHitResult impact = traceBlocks(pearlPos, nextPearlPos);
-			path[i] = impact.getPos().subtract(origin);
-			lastPoint = i;
-			if (impact.getType() != HitResult.Type.MISS) break;
-			pearlPos = nextPearlPos;
+	private Vec3d firstObstacle(Vec3d from, Vec3d to, int age, boolean wind) {
+		BlockPos start = BlockPos.ofFloored(from);
+		if (!mc.world.isChunkLoaded(start) || (wind && start.getY() > mc.world.getTopYInclusive() + 30)) return from;
+		BlockHitResult block = traceBlocks(from, to);
+		Vec3d nearest = block.getType() == HitResult.Type.MISS ? null : block.getPos();
+		double margin = GrapplerAim.margin(age);
+		for (Entity other : mc.world.getOtherEntities(mc.player, new Box(from, to).expand(margin),
+				entity -> entity != trackedPearl && entity.canBeHitByProjectile()
+						&& (!wind || (!(entity instanceof AbstractWindChargeEntity) && entity.getType() != EntityType.END_CRYSTAL)))) {
+			Vec3d hit = other.getBoundingBox().expand(margin).raycast(from, nearest == null ? to : nearest).orElse(null);
+			if (hit != null) nearest = hit;
 		}
-		Box windBox = windSize.getBoxAt(new Vec3d(0.0, WIND_BOX_Y_OFFSET, 0.0));
-		Box[] hitboxes = new Box[lastPoint];
-		for (int i = 0; i < hitboxes.length; i++) {
-			hitboxes[i] = windBox.expand(MathHelper.clamp((pearlAge + i - 2) / 20.0F, 0.0F, 0.3F));
-		}
-		double centerY = WIND_BOX_Y_OFFSET + windSize.height() * 0.5;
-		double maxRadiusError = windBox.getCenter().distanceTo(new Vec3d(windBox.maxX, windBox.maxY, windBox.maxZ))
-				+ Math.sqrt(3.0) * 0.3;
-		Vec3d bestAim = null;
-		int bestScore = 0;
-
-		// The pearl sweeps its segment against the wind charge's current box, before the charge moves.
-		int lastCandidateTick = Math.min(MAX_INTERCEPT_TICKS, lastPoint - 2);
-		for (int tick = 1; tick <= lastCandidateTick; tick++) {
-			Vec3d inheritedOffset = movement.multiply(tick).add(0.0, centerY, 0.0);
-			Vec3d start = path[tick + 1].subtract(inheritedOffset);
-			Vec3d end = path[tick + 2].subtract(inheritedOffset);
-			double reach = speed * tick;
-			for (int sample = 0; sample <= 8; sample++) {
-				Vec3d aim = start.lerp(end, sample / 8.0);
-				double distance = aim.length();
-				if (Math.abs(distance - reach) > maxRadiusError) continue;
-
-				Vec3d velocity = aim.multiply(speed / distance).add(movement);
-				int hitTick = findPearlHit(path, hitboxes, velocity, tick, 0);
-				if (hitTick < 0) continue;
-				int score = 0;
-				for (Vec3d spread : WIND_SPREAD_SAMPLES) {
-					Vec3d sampledVelocity = velocity.add(spread);
-					if (findPearlHit(path, hitboxes, sampledVelocity, tick, 0) >= 0) score += NOMINAL_TIMING_WEIGHT;
-					if (findPearlHit(path, hitboxes, sampledVelocity, tick, -1) >= 0) score++;
-					if (findPearlHit(path, hitboxes, sampledVelocity, tick, 1) >= 0) score++;
-				}
-				if (score > bestScore && traceBlocks(origin, origin.add(velocity.multiply(hitTick))).getType() == HitResult.Type.MISS) {
-					bestScore = score;
-					bestAim = aim;
-					if (score == WIND_SPREAD_SAMPLES.length * (NOMINAL_TIMING_WEIGHT + 2)) return bestAim;
-				}
-			}
-		}
-		return bestAim;
+		return nearest;
 	}
 
 	private BlockHitResult traceBlocks(Vec3d start, Vec3d end) {
@@ -526,16 +392,90 @@ public final class Grappler extends Module implements TickListener, HudListener 
 				RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, ShapeContext.absent()));
 	}
 
-	private static int findPearlHit(Vec3d[] path, Box[] hitboxes, Vec3d velocity, int nearTick, int phase) {
-		int lastTick = Math.min(Math.min(MAX_INTERCEPT_TICKS, nearTick + 4), hitboxes.length - 2 - phase);
-		for (int tick = Math.max(0, nearTick - 4); tick <= lastTick; tick++) {
-			int index = tick + 1 + phase;
-			Vec3d charge = velocity.multiply(tick);
-			if (hitboxes[index].raycast(path[index].subtract(charge), path[index + 1].subtract(charge)).isPresent()) {
-				return tick;
-			}
+	private float getInitialRotationYaw() {
+		return AntibanbyDaduncs.hasSentRotation()
+				? AntibanbyDaduncs.getLastSentYaw()
+				: mc.player.getYaw();
+	}
+
+	private float getInitialRotationPitch() {
+		return MathHelper.clamp(
+				AntibanbyDaduncs.hasSentRotation() ? AntibanbyDaduncs.getLastSentPitch() : mc.player.getPitch(),
+				-90.0f, 90.0f);
+	}
+
+	private boolean canSmoothReturn() {
+		return mc.player != null && mc.world != null
+				&& mc.currentScreen == null && mc.getOverlay() == null && mc.isWindowFocused()
+				&& mc.player.isAlive() && !mc.player.isSpectator() && !mc.player.hasVehicle();
+	}
+
+	private void stopSilentImmediately() {
+		holdSilentTicks = -1;
+		returningSilent = false;
+		SilentRot.stop(this);
+		currentYaw = 0.0f;
+		currentPitch = 0.0f;
+	}
+
+	private void beginSilentReturn() {
+		if (!SilentRot.isOwnedBy(this) || !canSmoothReturn()) {
+			stopSilentImmediately();
+			return;
 		}
-		return -1;
+		currentYaw = SilentRot.yaw();
+		currentPitch = SilentRot.pitch();
+		returningSilent = true;
+		stepSilentReturn();
+	}
+
+	private void stepSilentReturn() {
+		if (!SilentRot.isOwnedBy(this) || !canSmoothReturn()) {
+			stopSilentImmediately();
+			return;
+		}
+		if (lastStepTick == mc.player.age) {
+			SilentRot.set(currentYaw, currentPitch, this);
+			return;
+		}
+
+		double scale = RotationUtils.mouseScale();
+		float f = (float) (scale * 0.15F);
+		if (f <= 1.0E-5f) f = 0.15f;
+		int maxSteps = Math.max(1, (int) (60.0f / f));
+
+		float camYaw = mc.player.getYaw();
+		float camPitch = MathHelper.clamp(mc.player.getPitch(), -90.0f, 90.0f);
+		float diffY = MathHelper.wrapDegrees(camYaw - currentYaw);
+		float diffP = camPitch - currentPitch;
+
+		if (Math.abs(diffY) <= f * 0.5f && Math.abs(diffP) <= f * 0.5f) {
+			stopSilentImmediately();
+			return;
+		}
+
+		lastStepTick = mc.player.age;
+
+		int nYaw = MathHelper.clamp(Math.round(diffY / f), -maxSteps, maxSteps);
+		float nextYaw = currentYaw + (float) (nYaw * scale) * 0.15F;
+
+		int nPitch = MathHelper.clamp(Math.round(diffP / f), -maxSteps, maxSteps);
+		int maxUp = (int) Math.floor((90.0f - currentPitch) / f);
+		int maxDown = (int) Math.ceil((-90.0f - currentPitch) / f);
+		nPitch = MathHelper.clamp(nPitch, maxDown, maxUp);
+		float nextPitch = MathHelper.clamp(currentPitch + (float) (nPitch * scale) * 0.15F, -90.0f, 90.0f);
+
+		float remY = MathHelper.wrapDegrees(camYaw - nextYaw);
+		float remP = camPitch - nextPitch;
+		if ((Math.abs(remY) <= f * 0.5f && Math.abs(remP) <= f * 0.5f)
+				|| (nYaw == 0 && nPitch == 0)) {
+			stopSilentImmediately();
+			return;
+		}
+
+		currentYaw = nextYaw;
+		currentPitch = nextPitch;
+		SilentRot.set(currentYaw, currentPitch, this);
 	}
 
 	private boolean hasHotbarItems() {
@@ -551,7 +491,12 @@ public final class Grappler extends Module implements TickListener, HudListener 
 			}
 		}
 		if (holdSilentTicks < 0) {
-			SilentRot.stop(this);
+			if (isEnabled() && SilentRot.on() && SilentRot.isAvailableTo(this) && canSmoothReturn()) {
+				beginSilentReturn();
+			} else {
+				returningSilent = false;
+				SilentRot.stop(this);
+			}
 		}
 		reset();
 	}
@@ -559,24 +504,16 @@ public final class Grappler extends Module implements TickListener, HudListener 
 	private void reset() {
 		stage = 0;
 		prevSlot = -1;
+		expectedSlot = -1;
 		startTick = -1;
 		pearlThrownAge = -1;
 		rotateStartAge = -1;
-		stepCounter = 0;
-		lastStepTick = -1;
-		windChargeThrown = false;
-		pearlStartPos = Vec3d.ZERO;
-		pearlStartVel = Vec3d.ZERO;
-		targetYaw = 0.0f;
-		targetPitch = 0.0f;
-		startRotYaw = 0.0f;
-		startRotPitch = 0.0f;
-		pearlThrowYaw = 0.0f;
-		lastDistH = 0.0;
-		flickStartTime = 0L;
-		gcdRemainder[0] = 0;
-		gcdRemainder[1] = 0;
-		if (holdSilentTicks < 0) {
+		latestPearlIdBeforeThrow = -1;
+		trackedPearl = null;
+		pearlAgeOffset = 0;
+		predictedPearl = null;
+		if (holdSilentTicks < 0 && !returningSilent) {
+			lastStepTick = -1;
 			currentYaw = 0.0f;
 			currentPitch = 0.0f;
 		}

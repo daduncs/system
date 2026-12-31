@@ -21,6 +21,7 @@
 package dlindustries.uk.daduncs.gui;
 
 import dlindustries.uk.daduncs.render.Draw;
+import dlindustries.uk.daduncs.render.Render2D;
 import dlindustries.uk.daduncs.utils.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
 
@@ -56,8 +57,13 @@ public final class Notice {
 
         float base = ClickGui.panelTop(context.getScaledWindowHeight()) - 12;
         int x = context.getScaledWindowWidth() / 2 - TextRenderer.smallWidth(text) / 2;
-        int y = (int) (base + 4 * (1f - alpha));
-
+        int y = Math.max(11, (int) (base + 4 * (1f - alpha)));
+        int width = TextRenderer.smallWidth(text) + 18;
+        var spot = HudEditor.noticeSpot(x - 9, y - 9, width, 19, context.getScaledWindowWidth());
+        int padding = spot.y() > y - 9 ? 5 : 9;
+        x = spot.x() + padding;
+        y = spot.y() + 9;
+        Render2D.drawRoundRect(context, spot.x(), spot.y(), width - 2 * (9 - padding), 19, 9, Theme.fade(0xF4191921, alpha));
         TextRenderer.drawSmall(text, context, x, y, Theme.fade(Theme.text, alpha));
     }
 }

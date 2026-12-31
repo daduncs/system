@@ -20,6 +20,7 @@
 
 package dlindustries.uk.daduncs.module;
 
+import com.google.gson.JsonObject;
 import dlindustries.uk.daduncs.System;
 import dlindustries.uk.daduncs.event.EventManager;
 import dlindustries.uk.daduncs.module.setting.Setting;
@@ -118,8 +119,13 @@ public abstract class Module implements Serializable {
 
 	public void onDisable() {}
 
-	/** Discard work that belongs to the previous player, including after respawn. */
 	public void onPlayerChanged() {}
+
+	public void writeExtra(JsonObject moduleConfig) {}
+
+	public void readExtra(JsonObject moduleConfig) {}
+
+	public void resetExtra() {}
 
 	public void addSetting(Setting<?> setting) {
 		this.settings.add(setting);

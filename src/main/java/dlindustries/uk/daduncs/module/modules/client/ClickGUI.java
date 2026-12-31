@@ -45,6 +45,8 @@ public final class ClickGUI extends Module {
 	public static final bool modern = new bool(EncryptedString.of("Modern"), true)
 			.setDescription(EncryptedString.of("Off falls back to vanilla fonts, square corners and item icons"));
 
+	public static final bool solidBackground = new bool(EncryptedString.of("Solid Background"), false);
+
 	public static final bool hudGlass = new bool(EncryptedString.of("HudGlass"), false);
 
 	public static final bool sidebarGlass = new bool(EncryptedString.of("SidebarGlass"), false);
@@ -54,9 +56,10 @@ public final class ClickGUI extends Module {
 	public static final bool randomisedTiming = new bool(EncryptedString.of("Randomised Timing"), true)
 			.setDescription(EncryptedString.of("prevents 1.21.2+ TICK_END exploit"));
 
-	public static final int VARIANCE = 10;
+	public static final number variance = new number(EncryptedString.of("Variance"), 0, 50, 10, 1)
+			.setDescription(EncryptedString.of("Timing variation in milliseconds when Randomised Timing is on"));
 
-	public static final mode<Ui> ui = new mode<>(EncryptedString.of("Ui"), Ui.System, Ui.class);
+	public static final mode<Ui> ui = new mode<>(EncryptedString.of("Ui"), Ui.SystemDuo, Ui.class);
 
 	public static final number guiSize = new number(EncryptedString.of("Gui Size"), 50, 150, 100, 5);
 
@@ -75,7 +78,7 @@ public final class ClickGUI extends Module {
 	public static final bool syncCover = new bool(EncryptedString.of("SyncVisualsToArtCover"), false).setCompact(true);
 
 	public enum Ui {
-		System, SystemDuo, Argon, Muon
+		System, SystemDuo, Argon, Muon, SAO
 	}
 
 	public enum Palette {
@@ -147,7 +150,7 @@ public final class ClickGUI extends Module {
 				GLFW.GLFW_KEY_RIGHT_SHIFT,
 				Category.CLIENT);
 
-		addSettings(ui, guiSize, openCloseSounds, uiSounds, theme, yours, sliderGradient, fade, fadeSize, fadeGradient, gradientSpeed, syncCover, modern, hudGlass, sidebarGlass, animatedIcons, randomisedTiming);
+		addSettings(ui, guiSize, openCloseSounds, uiSounds, theme, yours, sliderGradient, fade, fadeSize, fadeGradient, gradientSpeed, syncCover, modern, solidBackground, hudGlass, sidebarGlass, animatedIcons, randomisedTiming, variance);
 	}
 
 	@Override
@@ -180,6 +183,8 @@ public final class ClickGUI extends Module {
 			System.INSTANCE.argonGui.onGuiClose();
 		} else if (mc.currentScreen instanceof MuonGui muon) {
 			muon.close();
+		} else if (mc.currentScreen instanceof dlindustries.uk.daduncs.gui.sao.SaoGui sao) {
+			sao.close();
 		} else if (mc.currentScreen instanceof InventoryScreen) {
 			System.INSTANCE.guiInitialized = false;
 		}
@@ -190,13 +195,14 @@ public final class ClickGUI extends Module {
 	public static Screen screen() {
 		return switch (ui.getMode()) {
 			case Argon -> System.INSTANCE.argonGui;
+			case SAO -> new dlindustries.uk.daduncs.gui.sao.SaoGui();
 			case Muon -> System.INSTANCE.muonGui();
 			default -> System.INSTANCE.clickGui;
 		};
 	}
 
 	public static boolean ours(Screen screen) {
-		return screen instanceof ClickGui || screen instanceof dlindustries.uk.daduncs.argonsui.ClickGui || screen instanceof MuonGui;
+		return screen instanceof ClickGui || screen instanceof dlindustries.uk.daduncs.argonsui.ClickGui || screen instanceof MuonGui || screen instanceof dlindustries.uk.daduncs.gui.sao.SaoGui;
 	}
 
 	public static void uiSound(SoundEvent sound) {

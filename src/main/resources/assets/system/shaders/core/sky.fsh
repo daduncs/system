@@ -20,20 +20,21 @@ const vec3 DAY_LOW = vec3(0.60, 0.77, 0.94);
 const vec3 NIGHT_HIGH = vec3(0.010, 0.016, 0.062);
 const vec3 NIGHT_LOW = vec3(0.055, 0.075, 0.170);
 
-float speck(vec2 point) {
-    return fract(sin(dot(point, vec2(41.317, 289.71))) * 21759.13);
+float speck(ivec2 point) {
+    return fract(sin(dot(vec2(point), vec2(41.317, 289.71))) * 21759.13);
 }
 
 float smoke(vec2 point) {
-    vec2 cell = floor(point);
+
+    ivec2 cell = ivec2(floor(point));
     vec2 part = fract(point);
 
     part = part * part * (3.0 - 2.0 * part);
 
     float a = speck(cell);
-    float b = speck(cell + vec2(1.0, 0.0));
-    float c = speck(cell + vec2(0.0, 1.0));
-    float d = speck(cell + vec2(1.0, 1.0));
+    float b = speck(cell + ivec2(1, 0));
+    float c = speck(cell + ivec2(0, 1));
+    float d = speck(cell + ivec2(1, 1));
 
     return mix(mix(a, b, part.x), mix(c, d, part.x), part.y);
 }
@@ -84,7 +85,8 @@ void main() {
     float flare = pow(clamp(sunward, 0.0, 1.0), 24.0);
     float wash = pow(clamp(sunward, 0.0, 1.0), 4.0);
 
-    sky += sunHue * (disc * 2.6 + flare * 1.05 + wash * 0.16) * (1.0 - night * 0.8);
+    float halo = 0.31 * flare + 0.13 * pow(flare, 8.0);
+    sky += sunHue * (disc * 2.6 + halo + wash * 0.13) * (1.0 - night * 0.8);
 
     float moonFace = smoothstep(0.9990, 0.9996, moonward);
     float moonRing = pow(clamp(moonward, 0.0, 1.0), 42.0);
@@ -118,7 +120,8 @@ void main() {
 
     if (stars > 0.001 && night > 0.01) {
         float dust = layered(sheet * 0.9 + 17.0);
-        float lane = exp(-pow((lift - 0.28) * 2.6, 2.0) * 3.0);
+        float offset = (lift - 0.28) * 2.6;
+        float lane = exp(-3.0 * offset * offset);
 
         sky += mix(vertexColor.rgb, vec3(0.62, 0.70, 1.0), 0.5) * dust * dust * lane * night * stars * 0.30;
 
@@ -133,10 +136,10 @@ void main() {
             float size = fract(pick * 71.17);
             float twist = fract(pick * 197.31);
 
-            float core = smoothstep(0.09 + size * 0.05, 0.0, near);
-            float bloom = smoothstep(0.32 + size * 0.15, 0.0, near);
+            float core = 1.0 - smoothstep(0.0, 0.09 + size * 0.05, near);
+            float bloom = 1.0 - smoothstep(0.0, 0.32 + size * 0.15, near);
 
-            float beat = 0.60 + 0.40 * sin(time * (0.5 + twist * 2.6) + pick * 61.0);
+            float beat = 0.60 + 0.16 * sin(time * (0.5 + twist * 2.6) + pick * 61.0);
             float lamp = (core * 1.7 + bloom * 0.30) * beat * (0.40 + size * 0.85);
 
             sky += mix(vec3(0.82, 0.88, 1.0), vec3(1.0, 0.87, 0.74), twist)
@@ -153,14 +156,21 @@ void main() {
             vec2 here = vec2(sheet.x * 0.3, lift * 1.6);
 
             vec2 gap = here - head;
-            float trail = smoothstep(0.30, 0.0, length(gap + vec2(0.7, -0.55) * 0.16));
-            float spot = smoothstep(0.055, 0.0, length(gap));
+            float trail = 1.0 - smoothstep(0.0, 0.30, length(gap + vec2(0.7, -0.55) * 0.16));
+            float spot = 1.0 - smoothstep(0.0, 0.055, length(gap));
 
-            float burn = smoothstep(0.0, 0.12, along) * smoothstep(1.0, 0.35, along);
+            float burn = smoothstep(0.0, 0.12, along) * (1.0 - smoothstep(0.35, 1.0, along));
 
             sky += vec3(1.0, 0.94, 0.86) * (spot * 1.8 + trail * 0.35) * burn * stars * night;
         }
     }
 
+    vec3 excess = max(sky - vec3(0.84), vec3(0.0));
+    vec3 soft = min(sky, vec3(0.84)) + 0.14 * (1.0 - exp(-6.0 * excess));
+    sky = mix(sky, soft, min(1.0, flare * 1.14) * (1.0 - disc));
+
+    float dusk = 1.0 - smoothstep(0.0, 0.09, abs(clock.y - 0.5));
+    float warmth = (0.12 + 0.39 * max(0.0, sunward)) * exp(-abs(lift - 0.02) * 6.7);
+    sky = mix(sky, vec3(1.0, 0.60, 0.4), dusk * warmth * (1.0 - disc));
     fragColor = vec4(sky, 1.0) * ColorModulator;
 }

@@ -27,6 +27,7 @@ import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.setting.bool;
 import dlindustries.uk.daduncs.utils.EncryptedString;
 import dlindustries.uk.daduncs.utils.WorldUtils;
+import net.minecraft.component.DataComponentTypes;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.util.hit.HitResult;
@@ -92,6 +93,8 @@ public final class AntiMiss extends Module implements AttackListener, BlockBreak
 			return false;
 
 		ItemStack heldItem = mc.player.getMainHandStack();
+
+		if (heldItem.contains(DataComponentTypes.PIERCING_WEAPON)) return false;
 		if (whitelistPickaxe.getValue() && heldItem.isIn(ItemTags.PICKAXES))
 			return false;
 

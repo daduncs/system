@@ -25,9 +25,9 @@ import dlindustries.uk.daduncs.event.events.AttackListener;
 import dlindustries.uk.daduncs.event.events.PacketSendListener;
 import dlindustries.uk.daduncs.event.events.TickListener;
 import dlindustries.uk.daduncs.gui.Notice;
-import dlindustries.uk.daduncs.imixin.IKeyBinding;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
 import dlindustries.uk.daduncs.managers.SlotManager;
+import dlindustries.uk.daduncs.mixin.MinecraftClientAccessor;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.modules.crystal.HitManager;
@@ -36,8 +36,8 @@ import dlindustries.uk.daduncs.module.setting.number;
 import dlindustries.uk.daduncs.module.setting.range;
 import dlindustries.uk.daduncs.utils.EncryptedString;
 import dlindustries.uk.daduncs.utils.InventoryUtils;
-import dlindustries.uk.daduncs.utils.MouseSimulation;
 import dlindustries.uk.daduncs.utils.WorldUtils;
+import dlindustries.uk.daduncs.utils.rotation.SilentRot;
 import net.minecraft.enchantment.Enchantment;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
@@ -45,15 +45,14 @@ import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.item.MaceItem;
 import net.minecraft.item.ShieldItem;
 import net.minecraft.network.packet.Packet;
 import net.minecraft.network.packet.c2s.play.ClientTickEndC2SPacket;
 import net.minecraft.registry.RegistryKey;
-import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
-import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -77,7 +76,6 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 	private final bool allowOthers = new bool(EncryptedString.of("Allow Others"), false)
 			.setDescription(EncryptedString.of("Allow mace swap when holding other items"));
 
-	private static boolean shouldUseAfterAttack = false;
 	private static PlayerEntity pendingShieldBreakTarget = null;
 	private static boolean isSlamming = false;
 	private static int slamTimeoutTicks = 0;
@@ -125,13 +123,12 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 		}
 
 		SlotManager.cancel(this);
-		shouldUseAfterAttack = false;
 		pendingShieldBreakTarget = null;
 		isSlamming = false;
 		slamTimeoutTicks = 0;
 		actionSentThisTick = false;
 
-		eventManager.add(AttackListener.class, this);
+		eventManager.add(AttackListener.class, this, -1);
 		eventManager.add(TickListener.class, this);
 		eventManager.add(PacketSendListener.class, this);
 		super.onEnable();
@@ -144,11 +141,20 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 		eventManager.remove(PacketSendListener.class, this);
 
 		SlotManager.cancel(this);
-		shouldUseAfterAttack = false;
 		pendingShieldBreakTarget = null;
 		isSlamming = false;
 		slamTimeoutTicks = 0;
+		actionSentThisTick = false;
 		super.onDisable();
+	}
+
+	@Override
+	public void onPlayerChanged() {
+		pendingShieldBreakTarget = null;
+		isSlamming = false;
+		slamTimeoutTicks = 0;
+		actionSentThisTick = false;
+		SlotManager.cancel(this, false);
 	}
 
 	@Override
@@ -165,40 +171,15 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 
 	@Override
 	public void onAttack(AttackEvent event) {
-		if (mc.player == null || mc.currentScreen != null) return;
-		if (((dlindustries.uk.daduncs.mixin.MinecraftClientAccessor) mc).getAttackCooldown() > 0) return;
-		if (mc.player.isRiding() || mc.player.isSpectator()) return;
-		if (!isAllowedWeapon()) return;
-		if (SlotManager.hasActiveSwaps() && !SlotManager.isOwnerActive(this)) return;
-
-		if (mc.crosshairTarget instanceof EntityHitResult entityHit && entityHit.getEntity() instanceof LivingEntity target) {
-			if (!isEntityAllowed(target)) return;
-
-			if (target instanceof PlayerEntity playerTarget && isShielding(playerTarget)) {
-				if (stunSlam.getValue()) {
-					int axeSlot = InventoryUtils.getAxeSlot();
-					if (axeSlot != -1) {
-						if (!WorldUtils.isAxe(mc.player.getMainHandStack())) {
-							if (mc.player.isUsingItem() || actionSentThisTick || !AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()) {
-								return;
-							}
-							if (!SlotManager.swapTo(this, axeSlot, inputSimulation.getValue(), 6, switchBack.getValue(), this::restoreUseKeyIfNeeded)) {
-								return;
-							}
-						}
-						pendingShieldBreakTarget = playerTarget;
-						slamTimeoutTicks = 5;
-					}
-				}
-				return;
-			}
-
-			processSwap(target);
+		if (!event.isCancelled() && mc.crosshairTarget instanceof EntityHitResult hit) {
+			handleAttack(hit.getEntity());
 		}
 	}
 
 	public void handleAttack(Entity entity) {
 		if (mc.player == null || mc.currentScreen != null || !(entity instanceof LivingEntity target)) return;
+		if (!mc.player.isAlive() || mc.getOverlay() != null || !mc.isWindowFocused()
+				|| ((MinecraftClientAccessor) mc).getAttackCooldown() > 0) return;
 		if (mc.player.isRiding() || mc.player.isSpectator()) return;
 		if (!isAllowedWeapon()) return;
 		if (SlotManager.hasActiveSwaps() && !SlotManager.isOwnerActive(this)) return;
@@ -212,7 +193,7 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 						if (mc.player.isUsingItem() || actionSentThisTick || !AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()) {
 							return;
 						}
-						if (!SlotManager.swapTo(this, axeSlot, inputSimulation.getValue(), 6, switchBack.getValue(), this::restoreUseKeyIfNeeded)) {
+						if (!SlotManager.swapTo(this, axeSlot, inputSimulation.getValue(), 6, switchBack.getValue(), null)) {
 							return;
 						}
 					}
@@ -242,17 +223,16 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 
 		if (!SlotManager.isOwnerActive(this)) {
 			int ticks = delay.getRandomValueInt();
-			SlotManager.swapTo(this, maceSlot, inputSimulation.getValue(), ticks, switchBack.getValue(), this::restoreUseKeyIfNeeded);
+			SlotManager.swapTo(this, maceSlot, inputSimulation.getValue(), ticks, switchBack.getValue(), null);
 		}
 	}
 
 	@Override
 	public void onTick() {
-		actionSentThisTick = false;
-
-		if (mc.player == null || mc.currentScreen != null) {
+		if (mc.player == null || mc.currentScreen != null || !mc.player.isAlive() || mc.player.isSpectator() || mc.getOverlay() != null || !mc.isWindowFocused()) {
 			pendingShieldBreakTarget = null;
 			slamTimeoutTicks = 0;
+			SlotManager.cancel(this, false);
 			return;
 		}
 
@@ -273,14 +253,14 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 			return;
 		}
 
-		if (actionSentThisTick || AntibanbyDaduncs.isActionSent() || AntibanbyDaduncs.isSlotPending()) {
-			return;
-		}
-
 		slamTimeoutTicks--;
 		if (slamTimeoutTicks <= 0) {
 			pendingShieldBreakTarget = null;
 			SlotManager.cancel(this);
+			return;
+		}
+
+		if (actionSentThisTick || AntibanbyDaduncs.isActionSent() || AntibanbyDaduncs.isSlotPending()) {
 			return;
 		}
 
@@ -304,7 +284,6 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 		boolean inSafeReach = eyeToBox <= safeReach;
 		boolean rayHits = WorldUtils.doesRaycastHitEntity(mc.player, target, safeReach);
 
-
 		if (target.hurtTime > 1 && !isAboutToLand()) {
 			return;
 		}
@@ -322,7 +301,13 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 			return;
 		}
 
-		if (mc.player.isUsingItem() || mc.player.isRiding() || mc.player.isSpectator()) {
+		if (!mc.player.isAlive() || mc.player.isSpectator() || mc.getOverlay() != null || !mc.isWindowFocused()) {
+			return;
+		}
+
+		if (mc.player.isUsingItem() || mc.player.isRiding() || SilentRot.on()
+				|| mc.interactionManager == null || mc.interactionManager.isBreakingBlock()
+				|| ((MinecraftClientAccessor) mc).getAttackCooldown() > 0) {
 			return;
 		}
 
@@ -333,15 +318,19 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 		isSlamming = true;
 		try {
 			int ticks = Math.max(1, delay.getRandomValueInt());
-			if (SlotManager.swapToIfNeeded(this, maceSlot, inputSimulation.getValue(), ticks, switchBack.getValue(), this::restoreUseKeyIfNeeded)) {
+			if (SlotManager.swapToIfNeeded(this, maceSlot, inputSimulation.getValue(), ticks, switchBack.getValue(), null)) {
 				if (mc.interactionManager != null
+						&& !mc.interactionManager.isBreakingBlock()
+						&& ((MinecraftClientAccessor) mc).getAttackCooldown() == 0
+						&& !SilentRot.on()
 						&& mc.player.getInventory().getSelectedSlot() == maceSlot
+						&& mc.player.getMainHandStack().getItem() instanceof MaceItem
 						&& !AntibanbyDaduncs.isSlotPending()
 						&& AntibanbyDaduncs.canAttackNow()) {
-					mc.interactionManager.attackEntity(mc.player, target);
-					mc.player.swingHand(Hand.MAIN_HAND);
-					actionSentThisTick = true;
-					pendingShieldBreakTarget = null;
+					if (WorldUtils.hitEntity(target, true)) {
+						actionSentThisTick = true;
+						pendingShieldBreakTarget = null;
+					}
 				}
 			}
 		} finally {
@@ -367,8 +356,10 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 	}
 
 	private boolean isEntityAllowed(LivingEntity target) {
-		if (target == null || target == mc.player || !target.isAlive()) return false;
-		if (target instanceof PlayerEntity player && System.INSTANCE.getFriendManager().isFriend(player)) {
+		if (target == null || target == mc.player || !target.isAlive() || target.isRemoved()
+				|| target.isSpectator() || target.isInvulnerable()) return false;
+		if (target instanceof PlayerEntity player && System.INSTANCE != null && System.INSTANCE.getFriendManager() != null
+				&& System.INSTANCE.getFriendManager().isFriend(player)) {
 			return false;
 		}
 		return true;
@@ -380,16 +371,6 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 		if (player.isBlocking()) return true;
 		ItemStack activeItem = player.getActiveItem();
 		return player.isUsingItem() && !activeItem.isEmpty() && (activeItem.getItem() instanceof ShieldItem || activeItem.isOf(Items.SHIELD));
-	}
-
-	private void restoreUseKeyIfNeeded() {
-		if (!shouldUseAfterAttack) return;
-		shouldUseAfterAttack = false;
-		if (mc.options.useKey != null) {
-			if (((IKeyBinding) mc.options.useKey).isActuallyPressed()) {
-				mc.options.useKey.setPressed(true);
-			}
-		}
 	}
 
 	private static String join(List<String> names) {

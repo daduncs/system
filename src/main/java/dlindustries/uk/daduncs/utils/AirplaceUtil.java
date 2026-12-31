@@ -85,13 +85,13 @@ public final class AirplaceUtil {
 
     public static long damageTicksLeft() {
         if (lastAttackedUuid == null) return 0L;
-        long remaining = (DAMAGE_TICK_MS + DAMAGE_TICK_BUFFER_MS) - (System.currentTimeMillis() - lastAttackTimeMs);
-        return Math.max(0L, remaining);
+        long remainingMs = (DAMAGE_TICK_MS + DAMAGE_TICK_BUFFER_MS) - Math.max(0L, System.currentTimeMillis() - lastAttackTimeMs);
+        return remainingMs <= 0L ? 0L : (remainingMs + 49L) / 50L;
     }
 
     public static long hurtTicksLeft() {
         if (lastServerHurtTimeMs == 0L) return 0L;
-        long remaining = (DAMAGE_TICK_MS + DAMAGE_TICK_BUFFER_MS) - (System.currentTimeMillis() - lastServerHurtTimeMs);
-        return Math.max(0L, remaining);
+        long remainingMs = (DAMAGE_TICK_MS + DAMAGE_TICK_BUFFER_MS) - Math.max(0L, System.currentTimeMillis() - lastServerHurtTimeMs);
+        return remainingMs <= 0L ? 0L : (remainingMs + 49L) / 50L;
     }
 }

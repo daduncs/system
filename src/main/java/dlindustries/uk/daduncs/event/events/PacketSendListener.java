@@ -26,11 +26,9 @@ import net.minecraft.network.packet.Packet;
 
 import java.util.ArrayList;
 
-
 public interface PacketSendListener extends Listener {
 	void onPacketSend(PacketSendEvent event);
 
-	/** The connection has submitted or queued this packet. Cancel input at the action hook. */
 	final class PacketSendEvent extends Event<PacketSendListener> {
 		public final Packet<?> packet;
 

@@ -20,7 +20,6 @@
 
 package dlindustries.uk.daduncs.imixin;
 
-
 public interface IServerboundMovePlayerPacket {
 	void setYRot(float yRot);
 

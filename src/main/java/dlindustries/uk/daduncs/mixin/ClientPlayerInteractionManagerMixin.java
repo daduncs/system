@@ -20,119 +20,184 @@
 
 package dlindustries.uk.daduncs.mixin;
 
-import dlindustries.uk.daduncs.System;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
+import dlindustries.uk.daduncs.managers.InputContext;
+import dlindustries.uk.daduncs.module.modules.misc.AutoXP;
 import net.minecraft.entity.Entity;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.component.type.PiercingWeaponComponent;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.EntityHitResult;
+import net.minecraft.util.math.MathHelper;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import dlindustries.uk.daduncs.module.modules.misc.NoBreakDelay;
 import net.minecraft.client.network.ClientPlayerInteractionManager;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
-import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(ClientPlayerInteractionManager.class)
 public class ClientPlayerInteractionManagerMixin {
-	@Shadow
-	private int blockBreakingCooldown;
+	@WrapOperation(method = "tick", at = @At(value = "INVOKE",
+			target = "Lnet/minecraft/client/network/ClientPlayerInteractionManager;syncSelectedSlot()V"))
+	private void syncSelectedSlotOnTick(ClientPlayerInteractionManager manager, Operation<Void> original) {
+		InputContext.vanillaSlotSync(() -> original.call(manager));
+	}
 
 	@Unique
-	private net.minecraft.item.Item sr$usedItem;
+	private int sr$interactDepth;
 	@Unique
 	private boolean sr$use;
-	@Unique
-	private float sr$y, sr$p, sr$ly, sr$lp;
 
-	@Redirect(method = "updateBlockBreakingProgress",
-			at = @At(value = "FIELD", target = "Lnet/minecraft/client/network/ClientPlayerInteractionManager;blockBreakingCooldown:I", opcode = Opcodes.GETFIELD, ordinal = 0))
-	public int updateBlockBreakingProgress(ClientPlayerInteractionManager clientPlayerInteractionManager) {
-		int cooldown = this.blockBreakingCooldown;
-		return System.INSTANCE.getModuleManager().getModule(NoBreakDelay.class).isEnabled() ? 0 : cooldown;
-	}
-
-	@Inject(method = "interactItem", at = @At("HEAD"), cancellable = true)
-	private void onInteractItemHead(PlayerEntity player, Hand hand, CallbackInfoReturnable<ActionResult> cir) {
+	@WrapMethod(method = "interactItem")
+	private ActionResult wrapInteractItem(PlayerEntity player, Hand hand, Operation<ActionResult> original) {
 		if (player == null) {
-			sr$usedItem = null;
-			return;
+			return original.call(player, hand);
 		}
 
-		sr$usedItem = player.getStackInHand(hand).getItem();
+		net.minecraft.item.Item usedItem = player.getStackInHand(hand).getItem();
 		if (!AntibanbyDaduncs.canUseItemNow(hand)) {
-			cir.setReturnValue(ActionResult.PASS);
-			return;
+			ActionResult blocked = ActionResult.PASS;
+			AntibanbyDaduncs.onInteractionResult(hand, blocked, true);
+			InputContext.recordItemResult(hand, usedItem.getRegistryEntry().registryKey(), blocked);
+			return blocked;
 		}
 
-		if (this.sr$use) {
-			return;
+		boolean swapped = false;
+		float prevY = 0.0f;
+		float prevP = 0.0f;
+		float prevLY = 0.0f;
+		float prevLP = 0.0f;
+		this.sr$interactDepth++;
+		try {
+			if (this.sr$interactDepth == 1 && !this.sr$use && dlindustries.uk.daduncs.utils.rotation.SilentRot.on()) {
+				float wy = dlindustries.uk.daduncs.utils.rotation.SilentRot.yaw();
+				float wp = MathHelper.clamp(dlindustries.uk.daduncs.utils.rotation.SilentRot.pitch(), -90.0f, 90.0f);
+
+				prevY = player.getYaw();
+				prevP = player.getPitch();
+				prevLY = player.lastYaw;
+				prevLP = player.lastPitch;
+				this.sr$use = true;
+				swapped = true;
+
+				player.setYaw(wy);
+				player.setPitch(wp);
+				player.lastYaw = wy;
+				player.lastPitch = wp;
+			}
+
+			ActionResult result = original.call(player, hand);
+			AntibanbyDaduncs.onInteractionResult(hand, result, true, usedItem);
+			InputContext.recordItemResult(hand, usedItem.getRegistryEntry().registryKey(), result);
+			if (InputContext.isVanillaUse() && result.isAccepted()) {
+				var fast = dlindustries.uk.daduncs.module.modules.misc.FastPlace.active();
+				if (fast != null) fast.onItemUseAccepted();
+			}
+			if (usedItem == net.minecraft.item.Items.FIREWORK_ROCKET)
+				dlindustries.uk.daduncs.module.modules.misc.FireworkMacro.onSharedUseResult(result);
+			if (hand == Hand.MAIN_HAND && usedItem == net.minecraft.item.Items.EXPERIENCE_BOTTLE
+					&& result.isAccepted() && !InputContext.isModuleUse()) {
+				var xp = AutoXP.active();
+				if (xp != null) xp.onBottleUsed();
+			} else if (InputContext.isVanillaUse()) {
+				// An accepted item in either hand also owns the next held
+				// retry if the player selects bottles without releasing Use.
+				AutoXP.onTargetUsed(hand, result);
+			}
+			return result;
+		} finally {
+			this.sr$interactDepth--;
+			if (swapped) {
+				player.setYaw(prevY);
+				player.setPitch(prevP);
+				player.lastYaw = prevLY;
+				player.lastPitch = prevLP;
+				this.sr$use = false;
+			}
 		}
-
-		if (!dlindustries.uk.daduncs.utils.rotation.SilentRot.on()) {
-			return;
-		}
-
-		float wy = dlindustries.uk.daduncs.utils.rotation.SilentRot.yaw();
-		float wp = dlindustries.uk.daduncs.utils.rotation.SilentRot.pitch();
-
-		this.sr$y = player.getYaw();
-		this.sr$p = player.getPitch();
-		this.sr$ly = player.lastYaw;
-		this.sr$lp = player.lastPitch;
-		this.sr$use = true;
-
-		player.setYaw(wy);
-		player.setPitch(wp);
-		player.lastYaw = wy;
-		player.lastPitch = wp;
 	}
 
-	@Inject(method = {"attackBlock", "updateBlockBreakingProgress"}, at = @At("HEAD"), cancellable = true)
-	private void beforeDig(net.minecraft.util.math.BlockPos pos, net.minecraft.util.math.Direction direction,
+	@Inject(method = "attackBlock", at = @At("HEAD"), cancellable = true)
+	private void beforeAttackBlock(net.minecraft.util.math.BlockPos pos, net.minecraft.util.math.Direction direction,
 			CallbackInfoReturnable<Boolean> cir) {
-		if (!AntibanbyDaduncs.canStartStopDigNow()) cir.setReturnValue(false);
+		if (!AntibanbyDaduncs.canHandleBlockInput(pos)) cir.setReturnValue(false);
+	}
+
+	@Inject(method = "attackBlock", at = @At("RETURN"))
+	private void afterAttackBlock(net.minecraft.util.math.BlockPos pos, net.minecraft.util.math.Direction direction,
+			CallbackInfoReturnable<Boolean> cir) {
+		if (Boolean.TRUE.equals(cir.getReturnValue())) {
+			AntibanbyDaduncs.onAttackBlockAccepted();
+		}
+	}
+
+	@Inject(method = "updateBlockBreakingProgress", at = @At("HEAD"), cancellable = true)
+	private void beforeUpdateDigProgress(net.minecraft.util.math.BlockPos pos, net.minecraft.util.math.Direction direction,
+			CallbackInfoReturnable<Boolean> cir) {
+		if (!AntibanbyDaduncs.canHandleBlockInput(pos)) cir.setReturnValue(false);
+	}
+
+	@Inject(method = "updateBlockBreakingProgress", at = @At("RETURN"))
+	private void afterUpdateDigProgress(net.minecraft.util.math.BlockPos pos, net.minecraft.util.math.Direction direction,
+			CallbackInfoReturnable<Boolean> cir) {
+		if (Boolean.TRUE.equals(cir.getReturnValue())) {
+			AntibanbyDaduncs.onDigProgressAccepted();
+		}
 	}
 
 	@Inject(method = "clickSlot", at = @At("HEAD"), cancellable = true)
 	private void beforeSlotClick(int syncId, int slot, int button, SlotActionType type,
 			PlayerEntity player, CallbackInfo ci) {
-		if (!AntibanbyDaduncs.canInventoryActionNow()) ci.cancel();
+		if (!AntibanbyDaduncs.canClickSlotNow()) ci.cancel();
 	}
 
 	@Inject(method = "attackEntity", at = @At("HEAD"), cancellable = true)
 	private void beforeEntityAttack(PlayerEntity player, Entity target, CallbackInfo ci) {
-		if (net.minecraft.client.MinecraftClient.getInstance().currentScreen != null) {
+		var screen = net.minecraft.client.MinecraftClient.getInstance().currentScreen;
+		if (screen != null && !AntibanbyDaduncs.queuedScreenAttack(screen)) {
+			if (InputContext.isVanillaAttack()) AntibanbyDaduncs.onSuppressedAction();
 			ci.cancel();
 			return;
 		}
-		if (!AntibanbyDaduncs.canAttackPacketNow()) ci.cancel();
+		if (player != null && player.getMainHandStack().contains(net.minecraft.component.DataComponentTypes.PIERCING_WEAPON)
+				&& !InputContext.isSpectatorSelection()) {
+			if (InputContext.isVanillaAttack()) AntibanbyDaduncs.onSuppressedAction();
+			ci.cancel();
+			return;
+		}
+		if (!AntibanbyDaduncs.canAttackPacketNow()) {
+			if (InputContext.isVanillaAttack()) AntibanbyDaduncs.onSuppressedAction();
+			ci.cancel();
+		}
 	}
 
 	@Inject(method = "attackWithPiercingWeapon", at = @At("HEAD"), cancellable = true)
 	private void beforeSpearAttack(PiercingWeaponComponent piercing, CallbackInfo ci) {
-		if (net.minecraft.client.MinecraftClient.getInstance().currentScreen != null) {
+		var screen = net.minecraft.client.MinecraftClient.getInstance().currentScreen;
+		if (screen != null && !AntibanbyDaduncs.queuedScreenAttack(screen)) {
+			if (InputContext.isVanillaAttack()) AntibanbyDaduncs.onSuppressedAction();
 			ci.cancel();
 			return;
 		}
-		if (!AntibanbyDaduncs.canAttackPacketNow()) ci.cancel();
+		if (!AntibanbyDaduncs.canAttackPacketNow()) {
+			if (InputContext.isVanillaAttack()) AntibanbyDaduncs.onSuppressedAction();
+			ci.cancel();
+		}
 	}
 
 	@Inject(method = "interactBlock", at = @At("HEAD"), cancellable = true)
 	private void beforeBlockInteraction(ClientPlayerEntity player, Hand hand, BlockHitResult hit,
 			CallbackInfoReturnable<ActionResult> cir) {
-		// Vanilla doItemUse refuses block use while a previous mining action is active.
-		// Check before slot synchronization or predicted world changes.
+
 		if (((ClientPlayerInteractionManager) (Object) this).isBreakingBlock()) {
 			cir.setReturnValue(ActionResult.FAIL);
 			return;
@@ -143,46 +208,62 @@ public class ClientPlayerInteractionManagerMixin {
 	@Inject(method = "interactEntity", at = @At("HEAD"), cancellable = true)
 	private void beforeEntityInteraction(PlayerEntity player, Entity target, Hand hand,
 			CallbackInfoReturnable<ActionResult> cir) {
-		if (!AntibanbyDaduncs.canInteractEntityNow(hand)) cir.setReturnValue(ActionResult.FAIL);
+		if (!AntibanbyDaduncs.canInteractEntityNow(hand, target)) {
+			cir.setReturnValue(hand == Hand.MAIN_HAND && AntibanbyDaduncs.canInteractEntityNow(Hand.OFF_HAND, target)
+					? ActionResult.PASS
+					: ActionResult.FAIL);
+		}
 	}
 
 	@Inject(method = "interactEntityAtLocation", at = @At("HEAD"), cancellable = true)
 	private void beforeEntityInteractionAt(PlayerEntity player, Entity target, EntityHitResult hit, Hand hand,
 			CallbackInfoReturnable<ActionResult> cir) {
-		if (!AntibanbyDaduncs.canInteractEntityNow(hand)) cir.setReturnValue(ActionResult.FAIL);
+		if (!AntibanbyDaduncs.canInteractEntityNow(hand, target)) {
+			cir.setReturnValue(hand == Hand.MAIN_HAND && AntibanbyDaduncs.canInteractEntityNow(Hand.OFF_HAND, target)
+					? ActionResult.PASS
+					: ActionResult.FAIL);
+		}
 	}
 
 	@Inject(method = "interactBlock", at = @At("RETURN"))
 	private void afterBlockInteraction(ClientPlayerEntity player, Hand hand, BlockHitResult hit, CallbackInfoReturnable<ActionResult> cir) {
+		dlindustries.uk.daduncs.managers.InputContext.recordBlockResult(hand, cir.getReturnValue());
+		if (hand == Hand.OFF_HAND && InputContext.isVanillaUse() && cir.getReturnValue().isAccepted()) {
+			var fast = dlindustries.uk.daduncs.module.modules.misc.FastPlace.active();
+			if (fast != null) fast.onOffhandBlockAccepted();
+		}
 		AntibanbyDaduncs.onInteractionResult(hand, cir.getReturnValue(), false);
+		dlindustries.uk.daduncs.module.modules.misc.FireworkMacro.onSharedUseResult(cir.getReturnValue());
+		AutoXP.onTargetUsed(hand, cir.getReturnValue());
+		if (hand == Hand.MAIN_HAND && cir.getReturnValue().isAccepted()) {
+			if (!InputContext.isVanillaUse()) return;
+			var system = dlindustries.uk.daduncs.System.INSTANCE;
+			if (system == null || system.getModuleManager() == null) return;
+			var crystal = system.getModuleManager().getModule(dlindustries.uk.daduncs.module.modules.crystal.AutoCrystal.class);
+			// DtapSetup may have reserved this click through a disabled AutoCrystal.
+			if (crystal != null) crystal.onManualPlacement(hit);
+		}
+	}
+
+	// This call is skipped when the block itself consumed Use (e.g. a note block).
+	@Inject(method = "interactBlockInternal", at = @At(value = "INVOKE",
+			target = "Lnet/minecraft/item/ItemStack;useOnBlock(Lnet/minecraft/item/ItemUsageContext;)Lnet/minecraft/util/ActionResult;"))
+	private void system$blockItemAttempt(ClientPlayerEntity player, Hand hand, BlockHitResult hit, CallbackInfoReturnable<ActionResult> cir) {
+		var fast = dlindustries.uk.daduncs.module.modules.misc.FastPlace.active();
+		if (fast != null) fast.onBlockItemAttempt(player.getStackInHand(hand).getItem(), hand == Hand.OFF_HAND);
 	}
 
 	@Inject(method = "interactEntity", at = @At("RETURN"))
 	private void afterEntityInteraction(PlayerEntity player, Entity target, Hand hand, CallbackInfoReturnable<ActionResult> cir) {
 		AntibanbyDaduncs.onInteractionResult(hand, cir.getReturnValue(), false);
+		dlindustries.uk.daduncs.module.modules.misc.FireworkMacro.onSharedUseResult(cir.getReturnValue());
+		AutoXP.onTargetUsed(hand, cir.getReturnValue());
 	}
 
 	@Inject(method = "interactEntityAtLocation", at = @At("RETURN"))
 	private void afterEntityInteractionAt(PlayerEntity player, Entity target, EntityHitResult hit, Hand hand, CallbackInfoReturnable<ActionResult> cir) {
 		AntibanbyDaduncs.onInteractionResult(hand, cir.getReturnValue(), false);
-	}
-
-	@Inject(method = "interactItem", at = @At("RETURN"))
-	private void onInteractItemTail(PlayerEntity player, Hand hand, CallbackInfoReturnable<ActionResult> cir) {
-		AntibanbyDaduncs.onInteractionResult(hand, cir.getReturnValue(), true);
-		if (sr$usedItem != null) {
-			dlindustries.uk.daduncs.managers.InputContext.recordItemResult(hand, sr$usedItem.getRegistryEntry().registryKey(), cir.getReturnValue());
-			sr$usedItem = null;
-		}
-		if (!this.sr$use) {
-			return;
-		}
-		if (player != null) {
-			player.setYaw(this.sr$y);
-			player.setPitch(this.sr$p);
-			player.lastYaw = this.sr$ly;
-			player.lastPitch = this.sr$lp;
-		}
-		this.sr$use = false;
+		dlindustries.uk.daduncs.module.modules.misc.FireworkMacro.onSharedUseResult(cir.getReturnValue());
+		AutoXP.onTargetUsed(hand, cir.getReturnValue());
 	}
 }

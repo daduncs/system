@@ -21,6 +21,7 @@
 package dlindustries.uk.daduncs.module.modules.render;
 
 import dlindustries.uk.daduncs.event.events.HudListener;
+import dlindustries.uk.daduncs.font.Fonts;
 import dlindustries.uk.daduncs.gui.Anim;
 import dlindustries.uk.daduncs.gui.HudEditor;
 import dlindustries.uk.daduncs.gui.Theme;
@@ -28,6 +29,7 @@ import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.modules.client.ClickGUI;
 import dlindustries.uk.daduncs.module.setting.bool;
+import dlindustries.uk.daduncs.module.setting.mode;
 import dlindustries.uk.daduncs.module.setting.number;
 import dlindustries.uk.daduncs.render.Render2D;
 import dlindustries.uk.daduncs.utils.EncryptedString;
@@ -47,6 +49,10 @@ import java.util.List;
 import java.util.Map;
 
 public final class EffectsHud extends Module implements HudListener {
+	public enum Mode { Default, Potato }
+
+	private final mode<Mode> style = new mode<>(EncryptedString.of("Mode"), Mode.Default, Mode.class);
+	private final Map<RegistryEntry<StatusEffect>, Integer> durations = new HashMap<>();
 
 	private static final int WIDTH = 136;
 	private static final int ROW = 17;
@@ -69,7 +75,7 @@ public final class EffectsHud extends Module implements HudListener {
 				EncryptedString.of("Shows what potions you have"),
 				-1,
 				Category.RENDER);
-		addSettings(hideAmbient, outline, size, fading, fadeSize, fadeGradient);
+		addSettings(style, hideAmbient, outline, size, fading, fadeSize, fadeGradient);
 		HudEditor.register(this);
 	}
 
@@ -85,6 +91,7 @@ public final class EffectsHud extends Module implements HudListener {
 		show.snap(0f);
 		rows.clear();
 		last.clear();
+		durations.clear();
 		super.onDisable();
 	}
 
@@ -108,21 +115,30 @@ public final class EffectsHud extends Module implements HudListener {
 		order.sort(Comparator.comparingInt((RegistryEntry<StatusEffect> type) -> last.get(type).getDuration()).reversed());
 
 		float fade = show.get();
+		boolean potato = style.isMode(Mode.Potato);
 		float stack = 0;
-		int width = Math.max(WIDTH, 9 + TextRenderer.smallBoldWidth(EncryptedString.of("Effects")) + 12 + 13 + 9);
+		int width = potato ? 120 : Math.max(WIDTH, 9 + TextRenderer.smallBoldWidth(EncryptedString.of("Effects")) + 12 + 13 + 9);
 
 		for (RegistryEntry<StatusEffect> type : order) {
 			Anim grow = rows.get(type);
 			grow.update(delta);
+			if (potato) {
+				stack += 23 * grow.get();
+				float label = Fonts.PRODUCT_SANS_MEDIUM_18.getInkWidth(type.value().getName().getString());
+				float timer = Fonts.PRODUCT_SANS_REGULAR_16.getInkWidth(timeLeft(last.get(type)));
+				width = Math.max(width, 62 + (int) Math.ceil(label + timer));
+				continue;
+			}
 			stack += ROW * grow.get();
 
 			String name = type.value().getName().getString().toLowerCase();
-			width = Math.max(width, 25 + TextRenderer.smallWidth(name) + 10 + TextRenderer.smallWidth(format(last.get(type).getDuration())) + 9);
+			width = Math.max(width, 25 + TextRenderer.smallWidth(name) + 26 + TextRenderer.smallWidth(format(last.get(type).getDuration())) + 9);
 		}
 
 		int x = HudEditor.x(this, 8);
 		int y = HudEditor.y(this, 8);
 		int height = Math.round((25 + stack) * (0.9f + 0.1f * show.overshoot()));
+		if (potato) height = Math.round(7 + Math.max(23, stack));
 
 		HudEditor.push(context, size.getValueFloat() / 100f, x, y);
 		HudEditor.bounds(this, x, y, width, height);
@@ -137,6 +153,12 @@ public final class EffectsHud extends Module implements HudListener {
 		if (outline.getValue())
 			Render2D.drawRoundOutline(context, x, y, width, height, 12, 1, Theme.fade(Theme.accent, fade));
 
+		if (potato) {
+			drawPotato(context, order, x, y, width, fade);
+			HudEditor.pop(context);
+			return;
+		}
+
 		TextRenderer.drawSmallBold(EncryptedString.of("Effects"), context, x + 9, y + 11, Theme.fade(Theme.text, fade));
 		Render2D.drawRoundImage(context, x + width - 22, y + 5, 13, 13, 0f, POT, Theme.fade(Theme.accent, fade));
 		Render2D.drawRoundRect(context, x + 9, y + 20, width - 18, 1, 0.5f, Theme.fade(Theme.divider, fade));
@@ -149,17 +171,81 @@ public final class EffectsHud extends Module implements HudListener {
 			float alpha = fade * open;
 			int top = Math.round(row);
 			String name = type.value().getName().getString().toLowerCase();
-			String time = format(last.get(type).getDuration());
+			int ticks = last.get(type).getDuration();
+			boolean expiring = EffectFlash.self(type, ticks) != 0;
+			String time = format(ticks);
 
 			context.drawGuiTexture(RenderPipelines.GUI_TEXTURED, InGameHud.getEffectTexture(type), x + 9, top + 3, 13, 13, Theme.fade(0xFFFFFFFF, alpha));
 			TextRenderer.drawSmall(name, context, x + 25, top + 8, Theme.fade(Theme.text, alpha));
-			TextRenderer.drawSmall(time, context, x + width - 9 - TextRenderer.smallWidth(time), top + 8, Theme.fade(Theme.accent, alpha));
+			int timeX = x + width - 9 - TextRenderer.smallWidth(time);
+			if (expiring) countdown(context, timeX, top + 8.5f, x + width - 5, ticks, alpha);
+			TextRenderer.drawSmall(time, context, timeX, top + 8, Theme.fade(expiring ? 0xFFFFADB2 : Theme.accent, alpha));
 
 			row += ROW * open;
 		}
 
 		context.disableScissor();
 		HudEditor.pop(context);
+	}
+
+	private static void countdown(DrawContext context, float timeX, float y, float right, int ticks, float opacity) {
+		float x = timeX - 9;
+		Render2D.drawRoundRect(context, x - 8, y - 7.5f, right - x + 8, 15, 7.5f, Theme.fade(0x27FF6C78, opacity));
+		Render2D.drawRoundOutline(context, x - 4, y - 4, 8, 8, 4, 1.4f, Theme.fade(0x45FF8989, opacity));
+		int segments = Math.max(1, (int) Math.ceil(ticks * 0.4f));
+		float[] points = new float[(segments + 1) * 2];
+		float[] thickness = new float[segments + 1];
+		for (int i = 0; i <= segments; i++) {
+			double angle = 2 * Math.PI * ticks * i / (60.0 * segments);
+			points[2 * i] = x + 4 * (float) Math.sin(angle);
+			points[2 * i + 1] = y - 4 * (float) Math.cos(angle);
+			thickness[i] = 0.75f;
+		}
+		Render2D.drawLine(context, points, thickness, Theme.fade(0xFFFF929A, opacity));
+	}
+
+	private void drawPotato(DrawContext context, List<RegistryEntry<StatusEffect>> order,
+							int x, int y, int width, float fade) {
+		var label = Fonts.PRODUCT_SANS_MEDIUM_18;
+		var timer = Fonts.PRODUCT_SANS_REGULAR_16;
+		if (order.isEmpty() && HudEditor.editing())
+			label.drawString(context, "Effects", x + 10, y + 15 - label.getFontHeight() / 2f, Theme.fade(Theme.text, fade));
+
+		float top = y + 5;
+		for (var type : order) {
+			float open = rows.get(type).get();
+			float alpha = fade * open;
+			float height = 20 * open;
+			float center = top + height / 2f;
+			var effect = last.get(type);
+			float remaining = effect.isInfinite() ? 1f : Math.clamp((float) effect.getDuration() /
+					Math.max(1, durations.getOrDefault(type, 1)), 0f, 1f);
+			float bar = (width - 10) * remaining;
+			float radius = Math.min(6f, height / 2f);
+			Render2D.drawRoundRect(context, x + 5, top, width - 10, height, radius, Theme.fade(0x18FFFFFF, alpha));
+			if (bar > 0)
+				Render2D.drawRoundRect(context, x + 5, top, bar, height, Math.min(radius, bar / 2f),
+						Theme.fade(Theme.accent, 0.28f * alpha));
+			if (open > 0.5f) {
+				float ink = fade * (2 * open - 1);
+				context.drawGuiTexture(RenderPipelines.GUI_TEXTURED, InGameHud.getEffectTexture(type),
+						x + 10, Math.round(center - 5), 10, 10, Theme.fade(0xFFFFFFFF, ink));
+				String name = type.value().getName().getString();
+				String time = timeLeft(effect);
+				int ticks = effect.getDuration();
+				boolean expiring = EffectFlash.self(type, ticks) != 0;
+				float timeX = x + width - 12 - timer.getInkWidth(time);
+				if (expiring) countdown(context, timeX, center, x + width - 8, ticks, ink);
+				label.drawString(context, name, x + 26 - label.getInkLeft(name), center - label.getFontHeight() / 2f, Theme.fade(Theme.text, ink));
+				timer.drawString(context, time, timeX - timer.getInkLeft(time), center - timer.getFontHeight() / 2f,
+						expiring ? Theme.fade(0xFFFFADB2, ink) : Theme.fade(Theme.text, 0.76f * ink));
+			}
+			top += 23 * open;
+		}
+	}
+
+	private static String timeLeft(StatusEffectInstance effect) {
+		return effect.isInfinite() ? "∞" : format(Math.max(0, effect.getDuration()));
 	}
 
 	private void sync() {
@@ -170,6 +256,7 @@ public final class EffectsHud extends Module implements HudListener {
 				continue;
 
 			active.add(effect.getEffectType());
+			durations.merge(effect.getEffectType(), effect.getDuration(), Math::max);
 			last.put(effect.getEffectType(), effect);
 			rows.computeIfAbsent(effect.getEffectType(), type -> new Anim(0f, 11f)).to(1f);
 		}
@@ -181,6 +268,7 @@ public final class EffectsHud extends Module implements HudListener {
 
 		rows.entrySet().removeIf(entry -> entry.getValue().target() == 0f && entry.getValue().get() <= 0.01f);
 		last.keySet().retainAll(rows.keySet());
+		durations.keySet().retainAll(active);
 	}
 
 	private static String format(int ticks) {

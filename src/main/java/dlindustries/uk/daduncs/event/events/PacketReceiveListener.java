@@ -26,7 +26,6 @@ import net.minecraft.network.packet.Packet;
 
 import java.util.ArrayList;
 
-
 public interface PacketReceiveListener extends Listener {
 	void onPacketReceive(PacketReceiveEvent event);
 

@@ -22,19 +22,21 @@ package dlindustries.uk.daduncs.module.modules.crystal;
 
 import dlindustries.uk.daduncs.System;
 import dlindustries.uk.daduncs.event.events.TickListener;
+import dlindustries.uk.daduncs.event.events.ItemUseListener;
+import dlindustries.uk.daduncs.managers.AntibanbyDaduncs;
+import dlindustries.uk.daduncs.utils.rotation.SilentRot;
 import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.utils.BlockUtils;
 import dlindustries.uk.daduncs.utils.EncryptedString;
 import dlindustries.uk.daduncs.utils.KeyUtils;
+import dlindustries.uk.daduncs.utils.WorldUtils;
 import net.minecraft.item.Items;
-import net.minecraft.util.ActionResult;
-import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import org.lwjgl.glfw.GLFW;
 
-public final class DoubleAnchor extends Module implements TickListener {
+public final class DoubleAnchor extends Module implements TickListener, ItemUseListener {
 	public DoubleAnchor() {
 		super(EncryptedString.of("Double Anchor"),
 				EncryptedString.of("Helps you do the air place/double anchor - required for airplace mode to work in anchormacro"),
@@ -43,62 +45,101 @@ public final class DoubleAnchor extends Module implements TickListener {
 	}
 
 	private BlockPos pos;
+	private boolean suppressUse;
+
+	public boolean isBusy() {
+		if (!isEnabled() || mc.player == null || mc.world == null
+				|| mc.currentScreen != null || mc.getOverlay() != null || !mc.isWindowFocused()
+				|| !mc.player.isAlive() || mc.player.isSpectator() || mc.player.isRiding()
+				|| mc.player.isUsingItem() || SilentRot.on()
+				|| !mc.player.getMainHandStack().isOf(Items.RESPAWN_ANCHOR)
+				|| !KeyUtils.isKeyPressed(GLFW.GLFW_MOUSE_BUTTON_RIGHT)) {
+			return false;
+		}
+		AnchorMacro anchorMacro = System.INSTANCE != null && System.INSTANCE.getModuleManager() != null
+				? System.INSTANCE.getModuleManager().getModule(AnchorMacro.class)
+				: null;
+		if (anchorMacro != null && anchorMacro.isEnabled()) {
+			return false;
+		}
+		if (mc.crosshairTarget instanceof BlockHitResult h) {
+			BlockPos hitPos = h.getBlockPos();
+			if (BlockUtils.isBlock(hitPos, net.minecraft.block.Blocks.RESPAWN_ANCHOR)) {
+				return true;
+			}
+			if (pos != null && (hitPos.equals(pos) || (hitPos.equals(pos.down()) && h.getSide() == net.minecraft.util.math.Direction.UP))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	@Override
+	public void onItemUse(ItemUseEvent event) {
+		if (suppressUse && mc.player != null && mc.player.getMainHandStack().isOf(Items.RESPAWN_ANCHOR)) event.cancel();
+	}
 
 	@Override
 	public void onPlayerChanged() {
+		suppressUse = false;
 		pos = null;
 	}
 
 	@Override
 	public void onEnable() {
+		suppressUse = false;
 		eventManager.add(TickListener.class, this);
+		eventManager.add(ItemUseListener.class, this);
 		pos = null;
 		super.onEnable();
 	}
 
 	@Override
 	public void onDisable() {
+		suppressUse = false;
 		eventManager.remove(TickListener.class, this);
+		eventManager.remove(ItemUseListener.class, this);
 		pos = null;
 		super.onDisable();
 	}
 
 	public static boolean doAirplace(BlockHitResult hit) {
 		net.minecraft.client.MinecraftClient mc = net.minecraft.client.MinecraftClient.getInstance();
-		if (mc.player == null || mc.interactionManager == null || hit == null) {
+		if (mc.player == null || mc.interactionManager == null || hit == null || mc.player.isRiding() || SilentRot.on()) {
 			return false;
 		}
-		if (dlindustries.uk.daduncs.managers.AntibanbyDaduncs.isSlotPending()
-				|| dlindustries.uk.daduncs.managers.AntibanbyDaduncs.isActionSent()
-				|| dlindustries.uk.daduncs.managers.AntibanbyDaduncs.isMovementSent()
-				|| !dlindustries.uk.daduncs.managers.AntibanbyDaduncs.canBlockActionNow()) {
+		if (AntibanbyDaduncs.isSlotPending()
+				|| AntibanbyDaduncs.isActionSent()
+				|| AntibanbyDaduncs.isMovementSent()
+				|| !AntibanbyDaduncs.canBlockActionNow()) {
 			return false;
 		}
 		if (mc.player.isUsingItem() || !mc.player.getMainHandStack().isOf(Items.RESPAWN_ANCHOR)) {
 			return false;
 		}
 
-		// Two identical interacts in one tick (same pos/face/cursor), exactly like a vanilla
-		// double-click processed in the same tick: r1 explodes the charged anchor server-side,
-		// r2 lands on the now-air position and places the new anchor there (airplace).
-		ActionResult r1 = mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
-		if (dlindustries.uk.daduncs.managers.AntibanbyDaduncs.shouldSwing(r1)) mc.player.swingHand(Hand.MAIN_HAND);
-		ActionResult r2 = mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
-		if (dlindustries.uk.daduncs.managers.AntibanbyDaduncs.shouldSwing(r2)) mc.player.swingHand(Hand.MAIN_HAND);
-		if (r1.isAccepted() || r2.isAccepted()) {
-			return true;
+		boolean first = WorldUtils.placeBlock(hit, true);
+		if (!first) {
+			return false;
 		}
-		return false;
+		WorldUtils.placeBlock(hit, true);
+		return true;
 	}
 
 	@Override
 	public void onTick() {
-		if (mc.currentScreen != null || mc.player == null || mc.world == null) {
+		suppressUse = false;
+		if (mc.currentScreen != null || mc.player == null || mc.world == null
+				|| mc.getOverlay() != null || !mc.isWindowFocused() || !mc.player.isAlive() || mc.player.isSpectator()
+				|| mc.player.isRiding() || mc.player.isUsingItem() || SilentRot.on() || AntibanbyDaduncs.isInventoryOpenReserved()
+				|| AntibanbyDaduncs.hasPendingInventoryKey() || !mc.player.getMainHandStack().isOf(Items.RESPAWN_ANCHOR)) {
 			pos = null;
 			return;
 		}
 
-		AnchorMacro anchorMacro = System.INSTANCE.getModuleManager().getModule(AnchorMacro.class);
+		AnchorMacro anchorMacro = System.INSTANCE != null && System.INSTANCE.getModuleManager() != null
+				? System.INSTANCE.getModuleManager().getModule(AnchorMacro.class)
+				: null;
 		if (anchorMacro != null && anchorMacro.isEnabled()) {
 			pos = null;
 			return;
@@ -109,8 +150,12 @@ public final class DoubleAnchor extends Module implements TickListener {
 			return;
 		}
 
+		WorldUtils.refreshCrosshairTarget();
+
 		if (mc.crosshairTarget instanceof net.minecraft.util.hit.EntityHitResult) {
-			mc.options.useKey.setPressed(false);
+			if (pos != null) {
+				suppressUse = true;
+			}
 			return;
 		}
 
@@ -119,18 +164,18 @@ public final class DoubleAnchor extends Module implements TickListener {
 
 			if (pos != null) {
 				if (hitPos.equals(pos) || (hitPos.equals(pos.down()) && h.getSide() == net.minecraft.util.math.Direction.UP)) {
-					mc.options.useKey.setPressed(false);
+					suppressUse = true;
 				}
 			}
 
 			if (BlockUtils.isBlock(hitPos, net.minecraft.block.Blocks.RESPAWN_ANCHOR)) {
-				mc.options.useKey.setPressed(false);
+				suppressUse = true;
 
-				if (mc.player.getMainHandStack().isOf(Items.RESPAWN_ANCHOR) && BlockUtils.isAnchorCharged(hitPos)) {
+				if (BlockUtils.isAnchorCharged(hitPos)) {
 					if (hitPos.equals(pos)) {
 						return;
 					}
-					// A rejected attempt must remain eligible while the button is held.
+
 					if (doAirplace(h)) pos = hitPos;
 				}
 			}

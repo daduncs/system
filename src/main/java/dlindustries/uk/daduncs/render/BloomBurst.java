@@ -67,6 +67,10 @@ public final class BloomBurst {
 	}
 
 	public void draw(MatrixStack matrices, Camera camera, float bounce, int from, int to) {
+		draw(matrices, camera, bounce, from, to, false);
+	}
+
+	public void draw(MatrixStack matrices, Camera camera, float bounce, int from, int to, boolean brightCore) {
 		if (particles.isEmpty()) {
 			lastFrame = 0L;
 			return;
@@ -91,13 +95,11 @@ public final class BloomBurst {
 				matrices.multiply(camera.getRotation());
 
 				Matrix4f matrix = matrices.peek().getPositionMatrix();
-				float half = particle.size / 2f;
+				float half = particle.size * (brightCore ? 0.37f : 0.5f);
 				int color = Theme.fade(from == to ? from : Theme.flow(from, to, particle.shade), alpha);
 
-				corner(buffer, matrix, -half, half, 0f, 0f, color);
-				corner(buffer, matrix, -half, -half, 0f, 1f, color);
-				corner(buffer, matrix, half, -half, 1f, 1f, color);
-				corner(buffer, matrix, half, half, 1f, 0f, color);
+				sprite(buffer, matrix, half, color);
+				if (brightCore) sprite(buffer, matrix, half * 0.28f, Theme.fade(0xFFFFF8FF, alpha));
 
 				matrices.pop();
 			}
@@ -141,6 +143,13 @@ public final class BloomBurst {
 		particle.y = y;
 		particle.z = z;
 		return false;
+	}
+
+	private static void sprite(VertexConsumer buffer, Matrix4f matrix, float half, int color) {
+		corner(buffer, matrix, -half, half, 0f, 0f, color);
+		corner(buffer, matrix, -half, -half, 0f, 1f, color);
+		corner(buffer, matrix, half, -half, 1f, 1f, color);
+		corner(buffer, matrix, half, half, 1f, 0f, color);
 	}
 
 	private static void corner(VertexConsumer buffer, Matrix4f matrix, float x, float y, float u, float v, int color) {

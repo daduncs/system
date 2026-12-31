@@ -25,6 +25,7 @@ out float extra;
 
 void main() {
     gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0);
+    gl_Position.z = gl_Position.w;
 
     ray = Position;
     vertexColor = Color;

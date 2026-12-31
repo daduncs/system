@@ -49,36 +49,46 @@ import java.util.Map;
 public final class ModuleHud extends Module implements HudListener {
 
 	public enum Face {
-		Default, Chakra, Rajdhani, Titillium, Michroma, Poppins
+		Default, Chakra, Rajdhani, Titillium, Michroma, Poppins, Product_Sans, Unbounded
 	}
 
-	private static final float ROUND = 3f;
+	private record Label(Module module, String suffix, float suffixWidth, float width) {}
+
+	private static final float ROUND = 2f;
 	private static final int SNAP = 3;
 
-	private final mode<Face> font = new mode<>(EncryptedString.of("Font"), Face.Default, Face.class);
+	private final mode<Face> font = new mode<>(EncryptedString.of("Font"), Face.Product_Sans, Face.class);
+	private final bool compact = new bool(EncryptedString.of("Compact"), true);
+	private final bool modes = new bool(EncryptedString.of("Show Modes"), true).setVisibility(compact::getValue);
 	private final bool gradient = new bool(EncryptedString.of("Gradient"), true);
 	private final bool outline = new bool(EncryptedString.of("Outline"), false);
 	private final number thickness = new number(EncryptedString.of("Outline Thickness"), 1, 5, 1, 1).setVisibility(outline::getValue);
 	private final bool outlineGradient = new bool(EncryptedString.of("Outline Gradient"), true).setVisibility(outline::getValue);
-	private final bool glow = new bool(EncryptedString.of("Glow"), false);
-	private final number glowSize = new number(EncryptedString.of("Glow Size"), 4, 60, 30, 1).setVisibility(glow::getValue);
-	private final bool glowGradient = new bool(EncryptedString.of("Glow Gradient"), true).setVisibility(glow::getValue);
+	private final number shadow = new number(EncryptedString.of("Shadow"), 0, 10, 10, 1);
 	private final number padding = new number(EncryptedString.of("Padding Y"), 0, 10, 4, 1);
 	private final number paddingX = new number(EncryptedString.of("Padding X"), 0, 10, 4, 1);
-	private final number speed = new number(EncryptedString.of("Speed"), 1, 20, 9, 1);
-	private final number size = new number(EncryptedString.of("Size"), 50, 200, 100, 5);
+	private final number speed = new number(EncryptedString.of("Speed"), 1, 20, 13, 1);
+	private final number size = new number(EncryptedString.of("Size"), 50, 200, 95, 5);
 
 	private final Map<Module, Anim> slide = new HashMap<>();
 	private final List<Module> showing = new ArrayList<>();
 
 	private float drift;
 
+	private static final int DEFAULT_X = 809;
+	private static final int DEFAULT_Y = 20;
+
+	public void applyDefaults() {
+		HudEditor.place(this, DEFAULT_X, DEFAULT_Y);
+		if (!isEnabled()) setEnabled(true);
+	}
+
 	public ModuleHud() {
 		super(EncryptedString.of("Module Hud"),
 				EncryptedString.of("Lists what you have on"),
 				-1,
 				Category.RENDER);
-		addSettings(font, gradient, outline, thickness, outlineGradient, glow, glowSize, glowGradient, padding, paddingX, speed, size);
+		addSettings(font, gradient, outline, thickness, outlineGradient, shadow, padding, paddingX, speed, size, compact, modes);
 		HudEditor.register(this);
 	}
 
@@ -99,56 +109,66 @@ public final class ModuleHud extends Module implements HudListener {
 	@Override
 	public void onRenderHud(HudEvent event) {
 		DrawContext context = event.context;
-		float delta = mc.getRenderTickCounter().getDynamicDeltaTicks() / 20f;
+		float rate = speed.getValueFloat();
 
 		sync();
 
-		int row = 10 + padding.getValueInt();
+		GlyphPageFontRenderer face = face();
+		boolean dense = compact.getValue();
+		int row = dense ? 8 + Math.round(padding.getValueFloat() / 2f) : (face == null ? 10 : 9) + padding.getValueInt();
+		float inset = dense ? paddingX.getValueFloat() * 0.625f : paddingX.getValueInt();
 
-		drift = (drift + Frame.delta() * (float) speed.getValue() * 0.02f) % 1f;
+		drift = (drift + Frame.delta() * rate * 0.06f) % 1f;
 
-		int base = HudEditor.x(this, 2);
-		int top = HudEditor.y(this, 2);
+		List<Label> visible = new ArrayList<>(showing.size());
+		for (Module module : showing) {
+			Anim anim = slide.get(module);
+			anim.updateWithSpeed(rate);
+			if (anim.get() <= 0.01f) continue;
 
-		HudEditor.push(context, size.getValueFloat() / 100f, base, top);
+			CharSequence name = module.getName();
+			String suffix = dense && modes.getValue() ? modeLabel(module) : "";
+			float extra = suffix.isEmpty() ? 0 : 3f + face.getInkWidth(suffix);
+			float width = face == null ? TextRenderer.smallWidth(name) : face.getInkWidth(name);
+			visible.add(new Label(module, suffix, extra, width + extra));
+		}
+		visible.sort(Comparator.comparingDouble(Label::width).reversed());
 
-		List<Module> visible = new ArrayList<>();
+		float scale = size.getValueFloat() / 100f;
+		int widest = visible.isEmpty() ? 40 : (int) Math.ceil(visible.getFirst().width() + inset * 2);
+		int screen = mc.getWindow().getScaledWidth();
+		int scaledWidth = (int) Math.ceil(widest * scale);
+		if (!HudEditor.placed(this)) HudEditor.place(this, DEFAULT_X, DEFAULT_Y);
+		int base = HudEditor.layoutX(this, screen, scaledWidth, dense, !visible.isEmpty());
+		int top = HudEditor.y(this, DEFAULT_Y);
+		if (top == DEFAULT_Y && HudEditor.x(this, DEFAULT_X) == DEFAULT_X)
+			top = HudEditor.belowWatermark(base, top, scaledWidth);
+		HudEditor.push(context, scale, base, top);
+		if (visible.isEmpty()) {
+			HudEditor.bounds(this, base, top, widest, row);
+			HudEditor.pop(context);
+			return;
+		}
+
 		List<float[]> shape = new ArrayList<>();
 
 		float offset = top;
 		int previous = 0;
-		for (Module module : showing) {
-			Anim anim = slide.get(module);
-			anim.update(delta);
-
-			float shown = anim.get();
-			if (shown <= 0.01f)
-				continue;
-
-			int width = nameWidth(module) + paddingX.getValueInt() * 2;
-			if (previous > 0 && previous - width < SNAP)
+		for (Label label : visible) {
+			float shown = slide.get(label.module()).get();
+			int width = (int) Math.ceil(label.width() + inset * 2);
+			if (previous > 0 && previous - width < (dense ? 2 : SNAP))
 				width = previous;
 			previous = width;
 
 			float tall = row * shown;
 
-			visible.add(module);
-			shape.add(new float[]{base - (width + 3) * (1f - shown), offset, width, shown, tall});
+			shape.add(new float[]{base - 6f * (1f - shown), offset, width, shown, tall});
 
 			offset += tall;
 		}
 
-		if (visible.isEmpty()) {
-			HudEditor.bounds(this, base, top, 40, row);
-			HudEditor.pop(context);
-			return;
-		}
-
-		int widest = 0;
-		for (float[] slot : shape)
-			widest = Math.max(widest, (int) slot[2]);
-
-		boolean mirror = base + widest / 2 > mc.getWindow().getScaledWidth() / 2;
+		boolean mirror = base + widest * scale / 2f > screen / 2f;
 		float axis = base + widest / 2f;
 
 		List<float[]> runs = new ArrayList<>();
@@ -156,7 +176,7 @@ public final class ModuleHud extends Module implements HudListener {
 		int start = 0;
 		while (start < visible.size()) {
 			int end = start;
-			while (end + 1 < visible.size() && allign(shape.get(start), shape.get(end + 1)))
+			while (end + 1 < visible.size() && aligned(shape.get(start), shape.get(end + 1)))
 				end++;
 
 			float[] run = shape.get(start);
@@ -174,22 +194,10 @@ public final class ModuleHud extends Module implements HudListener {
 			matrices.translate(-axis, 0f);
 		}
 
-		if (glow.getValue()) {
-			float margin = glowSize.getValueFloat() * 1.5f;
-			float left = base - margin;
-			float wide = widest + margin * 2f;
-			float high = offset - top + margin * 2f;
-
-			for (float[] slot : shape) {
-				float x0 = (slot[0] - margin - left) / wide;
-				float x1 = (slot[0] + slot[2] + margin - left) / wide;
-				float y0 = (slot[1] - top) / high;
-				float y1 = (slot[1] + slot[4] - top + margin * 2f) / high;
-
-				Render2D.drawFade(context, slot[0], slot[1], slot[2], slot[4], 0f, glowSize.getValueFloat(),
-						Theme.fade(tint(x0, y0), slot[3]), Theme.fade(tint(x0, y1), slot[3]),
-						Theme.fade(tint(x1, y1), slot[3]), Theme.fade(tint(x1, y0), slot[3]), 120f);
-			}
+		float strength = shadow.getValueFloat() / 10f;
+		if (strength > 0f) {
+			for (float[] run : runs)
+				Render2D.drawHudShadow(context, run[0], run[1], run[2], run[3], ROUND, strength * run[4]);
 		}
 
 		for (int i = 0; i < runs.size(); i++) {
@@ -198,9 +206,14 @@ public final class ModuleHud extends Module implements HudListener {
 			float below = i < runs.size() - 1 ? runs.get(i + 1)[2] : 0f;
 
 			if (ClickGUI.hudGlass.getValue())
-				Render2D.drawStairGlass(context, run[0], run[1], run[2], run[3], above, below, ROUND, 26f, 0x59101010, run[4]);
+				Render2D.drawStairGlass(context, run[0], run[1], run[2], run[3], above, below, ROUND, 26f, 0x80101014, run[4]);
 			else Render2D.drawStair(context, run[0], run[1], run[2], run[3], above, below, ROUND,
-					Theme.BLUR, Theme.surface, run[4]);
+					dense ? 12f : Theme.BLUR, dense ? Theme.fade(Theme.card, 0.86f) : 0xD0121216, run[4]);
+
+			if (dense && !outline.getValue()) {
+				int edge = Theme.fade(Theme.divider, run[4]);
+				Render2D.drawStairOutline(context, run[0], run[1], run[2], run[3], above, below, ROUND, 0.5f, edge);
+			}
 		}
 
 		if (outline.getValue())
@@ -219,31 +232,50 @@ public final class ModuleHud extends Module implements HudListener {
 		if (mirror)
 			matrices.popMatrix();
 
-		matrices.pushMatrix();
-		matrices.translate(0f, -1.5f);
-
 		for (int i = 0; i < visible.size(); i++) {
 			float[] slot = shape.get(i);
 
 			if (slot[3] < 0.6f)
 				continue;
 
-			float span = visible.size() > 1 ? (float) i / (visible.size() - 1) : 0f;
+			float span = (slot[1] + slot[4] * 0.5f - top) / (offset - top);
 			int colour = gradient.getValue() ? shade(span) : Theme.text;
 
-			float left = mirror ? 2f * axis - slot[0] - slot[2] : slot[0];
-
-			drawName(visible.get(i), context, (int) left + paddingX.getValueInt(), (int) (slot[1] + row) - 7,
-					Theme.fade(colour, (slot[3] - 0.6f) / 0.4f));
+			Label label = visible.get(i);
+			float x = mirror ? 2f * axis - slot[0] - inset - label.width() : slot[0] + inset;
+			float center = slot[1] + slot[4] * 0.5f;
+			float alpha = (slot[3] - 0.6f) / 0.4f;
+			int color = Theme.fade(colour, alpha);
+			CharSequence name = label.module().getName();
+			if (face == null)
+				TextRenderer.drawSmall(name, context, Math.round(x), Math.round(center - 2f), color);
+			else {
+				float y = center - face.getFontHeight() * 0.5f;
+				face.drawString(context, name, x - face.getInkLeft(name), y, color);
+				if (!label.suffix().isEmpty()) {
+					float sx = x + label.width() - label.suffixWidth() + 3f;
+					face.drawString(context, label.suffix(), sx - face.getInkLeft(label.suffix()), y, Theme.fade(Theme.text, alpha));
+				}
+			}
 		}
-
-		matrices.popMatrix();
 
 		HudEditor.bounds(this, base, top, widest, Math.max(row, (int) (offset - top)));
 		HudEditor.pop(context);
 	}
 
+	private String modeLabel(Module module) {
+		if (module == this) return "";
+		mode<?> firstVisible = null;
+		for (var setting : module.getSettings()) {
+			if (!(setting instanceof mode<?> choice) || !choice.isVisible()) continue;
+			if ("Mode".contentEquals(choice.getName())) return choice.getModeLabel();
+			if (firstVisible == null) firstVisible = choice;
+		}
+		return firstVisible == null ? "" : firstVisible.getModeLabel();
+	}
+
 	private GlyphPageFontRenderer face() {
+		if (compact.getValue() && font.isMode(Face.Default)) return Fonts.PRODUCT_SANS_REGULAR_16;
 		return switch (font.getMode()) {
 			case Default -> ClickGUI.modern.getValue() ? Fonts.SMALL : null;
 			case Chakra -> Fonts.CHAKRA;
@@ -251,38 +283,26 @@ public final class ModuleHud extends Module implements HudListener {
 			case Titillium -> Fonts.TITILLIUM;
 			case Michroma -> Fonts.MICHROMA;
 			case Poppins -> Fonts.POPPINS;
+			case Product_Sans -> Fonts.PRODUCT_SANS_MEDIUM_18;
+			case Unbounded -> Fonts.SMALL;
 		};
 	}
 
-	private int nameWidth(Module module) {
-		GlyphPageFontRenderer face = face();
-
-		return face == null ? TextRenderer.smallWidth(module.getName()) : Math.round(face.getInkWidth(module.getName()));
-	}
-
-	private void drawName(Module module, DrawContext context, int x, int y, int color) {
-		GlyphPageFontRenderer face = face();
-
-		if (face == null) {
-			TextRenderer.drawSmall(module.getName(), context, x, y, color);
-			return;
-		}
-
-		face.drawString(context, module.getName(), x - face.getInkLeft(module.getName()), y - 4 + (Fonts.SMALL.getFontHeight() - face.getFontHeight()) / 2f, color);
-	}
-
-	private int tint(float across, float down) {
-		return glowGradient.getValue() ? shade(across * 0.6f + down * 0.4f) : Theme.accent;
-	}
-
 	private int shade(float span) {
-		float wave = (span * 0.7f + drift) % 1f;
+		float wave = 0.5f + 0.5f * (float) Math.cos((span * 0.8f - drift) * Math.PI * 2);
+		int from = Theme.accent;
+		int to = Theme.flowEnd();
 
-		return Theme.lerp(Theme.accent, Theme.flowEnd(), wave < 0.5f ? wave * 2f : (1f - wave) * 2f);
+		int contrast = 0;
+		for (int shift = 0; shift <= 16; shift += 8)
+			contrast += Math.abs(((from >> shift) & 255) - ((to >> shift) & 255));
+		if (contrast < 120)
+			to = Theme.lerp(to, Theme.muted, 0.65f * (1f - contrast / 120f));
+		return Theme.lerp(from, to, wave);
 	}
 
-	private static boolean allign(float[] run, float[] row) {
-		return Math.abs(run[0] - row[0]) < 0.5f && Math.abs(run[2] - row[2]) < 0.5f;
+	private static boolean aligned(float[] run, float[] row) {
+		return run[2] == row[2] && Math.abs(run[3] - row[3]) < 0.01f;
 	}
 
 	private void sync() {
@@ -290,7 +310,7 @@ public final class ModuleHud extends Module implements HudListener {
 
 		for (Module module : enabled)
 			if (!slide.containsKey(module)) {
-				slide.put(module, new Anim(0f, (float) speed.getValue()));
+				slide.put(module, new Anim(0f));
 				showing.add(module);
 			}
 
@@ -306,7 +326,5 @@ public final class ModuleHud extends Module implements HudListener {
 
 			return gone;
 		});
-
-		showing.sort(Comparator.comparingInt(this::nameWidth).reversed());
 	}
 }
